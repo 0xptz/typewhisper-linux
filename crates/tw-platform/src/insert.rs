@@ -21,6 +21,9 @@
 //! [`TextInserter::copy`] only puts text on the clipboard, the same way. A menu
 //! in the panel or the tray leaves the app without a focused window, and
 //! Wayland lets only the app in front set the clipboard on its own.
+//!
+//! The paste keys go as keysyms, so the desktop finds V in the active layout,
+//! or as keycodes where keysyms lose the modifiers, see [`KeyInput`].
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -30,8 +33,8 @@ use ashpd::desktop::clipboard::{
     Clipboard, RequestClipboardOptions, SelectionOwnerChanged, SetSelectionOptions,
 };
 use ashpd::desktop::remote_desktop::{
-    DeviceType, KeyState, NotifyKeyboardKeysymOptions, RemoteDesktop, SelectDevicesOptions,
-    StartOptions,
+    DeviceType, KeyState, NotifyKeyboardKeycodeOptions, NotifyKeyboardKeysymOptions, RemoteDesktop,
+    SelectDevicesOptions, StartOptions,
 };
 use ashpd::desktop::{CreateSessionOptions, PersistMode, Session};
 use ashpd::zbus;
@@ -79,6 +82,26 @@ pub enum PasteKeys {
     ControlV,
     /// Terminals paste with these.
     ControlShiftV,
+}
+
+/// How the portal's virtual keyboard presses the paste keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KeyInput {
+    /// Keysyms: the desktop finds the keys in the active layout.
+    #[default]
+    Keysyms,
+    /// Evdev keycodes of the keys that type Control, Shift and v in the
+    /// keymap, which options such as swapping Ctrl and Caps Lock change.
+    /// KWin 6.6.0 to 6.6.5 needs them: a keysym clears the modifiers held
+    /// at that moment, so Ctrl+V as keysyms arrives as "v" alone.
+    Keycodes { control: i32, shift: i32, v: i32 },
+}
+
+/// A key on the virtual keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Key {
+    Keysym(i32),
+    Keycode(i32),
 }
 
 #[derive(Debug)]
@@ -145,18 +168,20 @@ impl TextInserter {
         Ok(())
     }
 
-    /// Pastes `text` into the focused app with `keys`. With
-    /// `preserve_clipboard`, the clipboard holds its previous content again
-    /// afterwards.
+    /// Pastes `text` into the focused app with `keys`, pressed as `input`
+    /// says. With `preserve_clipboard`, the clipboard holds its previous
+    /// content again afterwards.
     pub async fn insert(
         &self,
         text: &str,
         preserve_clipboard: bool,
         keys: PasteKeys,
+        input: KeyInput,
     ) -> Result<(), InsertError> {
+        let keys = key_events(keys, input);
         if crate::data_control::available().await {
             return self
-                .insert_with_data_control(text, preserve_clipboard, keys)
+                .insert_with_data_control(text, preserve_clipboard, &keys)
                 .await;
         }
         // Subscribed before the session starts, so the first report is not missed.
@@ -176,7 +201,7 @@ impl TextInserter {
                     &clipboard,
                     &session,
                     text.as_bytes(),
-                    keys,
+                    &keys,
                     saved.as_ref(),
                     owners,
                 )
@@ -188,7 +213,7 @@ impl TextInserter {
                     &clipboard,
                     &session,
                     text.as_bytes(),
-                    keys,
+                    &keys,
                     None,
                     futures_util::stream::pending(),
                 )
@@ -222,7 +247,7 @@ impl TextInserter {
         &self,
         text: &str,
         preserve_clipboard: bool,
-        keys: PasteKeys,
+        keys: &[(Key, KeyState)],
     ) -> Result<(), InsertError> {
         use crate::data_control;
         // The portal comes first: if it refuses, the clipboard stays untouched.
@@ -417,7 +442,7 @@ async fn paste(
     clipboard: &Clipboard,
     session: &Session<RemoteDesktop>,
     bytes: &[u8],
-    keys: PasteKeys,
+    keys: &[(Key, KeyState)],
     saved: Option<&Snapshot>,
     owners: impl Stream<Item = (Session<RemoteDesktop>, SelectionOwnerChanged)>,
 ) -> Result<(), InsertError> {
@@ -549,37 +574,58 @@ async fn offer(
 async fn press(
     remote: &RemoteDesktop,
     session: &Session<RemoteDesktop>,
-    keys: PasteKeys,
+    keys: &[(Key, KeyState)],
 ) -> Result<(), InsertError> {
     Timer::after(KEY_GAP * 2).await;
-    for (keysym, state) in key_events(keys) {
-        remote
-            .notify_keyboard_keysym(
-                session,
-                keysym,
-                state,
-                NotifyKeyboardKeysymOptions::default(),
-            )
-            .await?;
+    for &(key, state) in keys {
+        match key {
+            Key::Keysym(keysym) => {
+                remote
+                    .notify_keyboard_keysym(
+                        session,
+                        keysym,
+                        state,
+                        NotifyKeyboardKeysymOptions::default(),
+                    )
+                    .await?
+            }
+            Key::Keycode(keycode) => {
+                remote
+                    .notify_keyboard_keycode(
+                        session,
+                        keycode,
+                        state,
+                        NotifyKeyboardKeycodeOptions::default(),
+                    )
+                    .await?
+            }
+        }
         Timer::after(KEY_GAP).await;
     }
     Ok(())
 }
 
 /// The modifiers go down first and come up last, in reverse order.
-fn key_events(keys: PasteKeys) -> Vec<(i32, KeyState)> {
-    let modifiers: &[i32] = match keys {
-        PasteKeys::ControlV => &[KEYSYM_CONTROL_L],
-        PasteKeys::ControlShiftV => &[KEYSYM_CONTROL_L, KEYSYM_SHIFT_L],
+fn key_events(keys: PasteKeys, input: KeyInput) -> Vec<(Key, KeyState)> {
+    let (control, shift, v) = match input {
+        KeyInput::Keysyms => (
+            Key::Keysym(KEYSYM_CONTROL_L),
+            Key::Keysym(KEYSYM_SHIFT_L),
+            Key::Keysym(KEYSYM_V),
+        ),
+        KeyInput::Keycodes { control, shift, v } => {
+            (Key::Keycode(control), Key::Keycode(shift), Key::Keycode(v))
+        }
+    };
+    let modifiers = match keys {
+        PasteKeys::ControlV => vec![control],
+        PasteKeys::ControlShiftV => vec![control, shift],
     };
     let down = modifiers.iter().map(|&key| (key, KeyState::Pressed));
     let up = modifiers.iter().rev().map(|&key| (key, KeyState::Released));
-    down.chain([
-        (KEYSYM_V, KeyState::Pressed),
-        (KEYSYM_V, KeyState::Released),
-    ])
-    .chain(up)
-    .collect()
+    down.chain([(v, KeyState::Pressed), (v, KeyState::Released)])
+        .chain(up)
+        .collect()
 }
 
 /// True when another app has taken the clipboard since the paste, as the
@@ -659,25 +705,60 @@ mod tests {
 
     #[test]
     fn terminals_get_shift_inside_control() {
+        use Key::Keysym;
         use KeyState::{Pressed, Released};
         assert_eq!(
-            key_events(PasteKeys::ControlV),
+            key_events(PasteKeys::ControlV, KeyInput::Keysyms),
             [
-                (KEYSYM_CONTROL_L, Pressed),
-                (KEYSYM_V, Pressed),
-                (KEYSYM_V, Released),
-                (KEYSYM_CONTROL_L, Released),
+                (Keysym(0xffe3), Pressed),
+                (Keysym(0x76), Pressed),
+                (Keysym(0x76), Released),
+                (Keysym(0xffe3), Released),
             ]
         );
         assert_eq!(
-            key_events(PasteKeys::ControlShiftV),
+            key_events(PasteKeys::ControlShiftV, KeyInput::Keysyms),
             [
-                (KEYSYM_CONTROL_L, Pressed),
-                (KEYSYM_SHIFT_L, Pressed),
-                (KEYSYM_V, Pressed),
-                (KEYSYM_V, Released),
-                (KEYSYM_SHIFT_L, Released),
-                (KEYSYM_CONTROL_L, Released),
+                (Keysym(0xffe3), Pressed),
+                (Keysym(0xffe1), Pressed),
+                (Keysym(0x76), Pressed),
+                (Keysym(0x76), Released),
+                (Keysym(0xffe1), Released),
+                (Keysym(0xffe3), Released),
+            ]
+        );
+    }
+
+    /// The keys the keymap names: KEY_LEFTCTRL 29 and KEY_LEFTSHIFT 42 by
+    /// default, and V at 47 on QWERTY, QWERTZ and AZERTY, the period key 52
+    /// on Dvorak.
+    #[test]
+    fn keycodes_press_v_where_the_layout_has_it() {
+        use Key::Keycode;
+        use KeyState::{Pressed, Released};
+        let keycodes = |v| KeyInput::Keycodes {
+            control: 29,
+            shift: 42,
+            v,
+        };
+        assert_eq!(
+            key_events(PasteKeys::ControlV, keycodes(47)),
+            [
+                (Keycode(29), Pressed),
+                (Keycode(47), Pressed),
+                (Keycode(47), Released),
+                (Keycode(29), Released),
+            ]
+        );
+        assert_eq!(
+            key_events(PasteKeys::ControlShiftV, keycodes(52)),
+            [
+                (Keycode(29), Pressed),
+                (Keycode(42), Pressed),
+                (Keycode(52), Pressed),
+                (Keycode(52), Released),
+                (Keycode(42), Released),
+                (Keycode(29), Released),
             ]
         );
     }
