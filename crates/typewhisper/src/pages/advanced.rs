@@ -1,0 +1,81 @@
+//! Advanced. For now only its Recording group, with what Esc does while a
+//! dictation runs, as on macOS.
+
+use adw::prelude::*;
+use tw_platform::i18n::tr;
+
+use crate::hotkeys::CancellationBehavior;
+
+/// Why Esc cannot cancel, if it cannot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscapeNote {
+    None,
+    /// GNOME without the TypeWhisper extension.
+    NeedsExtension,
+    /// The desktop bound Esc without a key.
+    NoKey,
+}
+
+pub struct AdvancedPage {
+    pub page: adw::PreferencesPage,
+    pub cancellation: adw::ComboRow,
+}
+
+impl AdvancedPage {
+    pub fn new() -> Self {
+        let titles: Vec<String> = CancellationBehavior::ALL
+            .iter()
+            .map(|b| b.title())
+            .collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let cancellation = adw::ComboRow::builder()
+            .title(tr("Cancellation behavior"))
+            .model(&gtk::StringList::new(&titles))
+            .build();
+        let recording = adw::PreferencesGroup::builder()
+            .title(tr("Recording"))
+            .build();
+        recording.add(&cancellation);
+        let page = adw::PreferencesPage::new();
+        page.add(&recording);
+        let page = Self { page, cancellation };
+        page.show_escape(EscapeNote::None);
+        page
+    }
+
+    pub fn show_behavior(&self, behavior: CancellationBehavior) {
+        let index = CancellationBehavior::ALL
+            .iter()
+            .position(|b| *b == behavior)
+            .unwrap_or_default();
+        self.cancellation.set_selected(index as u32);
+    }
+
+    /// The behavior the user picked.
+    pub fn behavior(&self) -> CancellationBehavior {
+        CancellationBehavior::ALL
+            .get(self.cancellation.selected() as usize)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Explains the choices and, where Esc cannot cancel, says why first.
+    pub fn show_escape(&self, note: EscapeNote) {
+        let choices = tr(
+            "Double: press Esc twice to cancel. Single: press Esc once. Both show a cancellation banner for 1.5 seconds. Instant: press Esc once without a banner. Disabled: Esc never cancels and passes through to the app. Applies to recording and processing.",
+        );
+        let note = match note {
+            EscapeNote::None => {
+                self.cancellation.set_subtitle(&choices);
+                return;
+            }
+            EscapeNote::NeedsExtension => tr(
+                "Esc needs the TypeWhisper extension for GNOME Shell. Without it, the Cancel hotkey still cancels.",
+            ),
+            EscapeNote::NoKey => tr(
+                "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings; the Cancel hotkey still cancels.",
+            ),
+        };
+        self.cancellation.set_subtitle(&format!("{note} {choices}"));
+    }
+}
