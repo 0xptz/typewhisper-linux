@@ -50,7 +50,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
 use crate::insert::PasteKeys;
-use crate::shortcuts::{Binding, KeyProblem, NewBinding, RepeatFilter, ShortcutEvent, Signal};
+use crate::shortcuts::{Binding, KeyProblem, NewBinding, ShortcutEvent, Signal};
 
 const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
@@ -2076,6 +2076,40 @@ fn hand_on(session: u64, keycode: u8, event: ShortcutEvent) {
     }
 }
 
+/// The grabbed keys that are down, by keycode, and the hotkey each went
+/// down for. A hotkey can have several keys; it is down while any of them
+/// is, so it goes down with the first and up with the last.
+#[derive(Default)]
+struct HeldKeys(Vec<(u8, String)>);
+
+impl HeldKeys {
+    /// Whether `keycode` is down for a hotkey. X repeats a held key as
+    /// presses, with the modifiers held at that moment.
+    fn is_held(&self, keycode: u8) -> bool {
+        self.0.iter().any(|(key, _)| *key == keycode)
+    }
+
+    /// Notes `keycode` going down for `id`. True when the hotkey goes down
+    /// with it, false when another of its keys already holds it down.
+    fn press(&mut self, keycode: u8, id: &str) -> bool {
+        if self.is_held(keycode) {
+            return false;
+        }
+        let first = !self.0.iter().any(|(_, held)| held == id);
+        self.0.push((keycode, id.to_owned()));
+        first
+    }
+
+    /// Notes `keycode` going up: the hotkey it was down for, and whether
+    /// that goes up with it. None when the key was not down for a hotkey.
+    fn release(&mut self, keycode: u8) -> Option<(String, bool)> {
+        let index = self.0.iter().position(|(key, _)| *key == keycode)?;
+        let (_, id) = self.0.remove(index);
+        let last = !self.0.iter().any(|(_, held)| *held == id);
+        Some((id, last))
+    }
+}
+
 /// The thread of a session that hears its keys and the keymap's changes.
 struct Listener {
     connection: Arc<RustConnection>,
@@ -2091,8 +2125,7 @@ impl Listener {
     /// keymap changes, until [`Grabs::close`].
     fn listen(self) {
         let connection = &*self.connection;
-        let mut repeats = RepeatFilter::default();
-        let mut held: Vec<(u8, String)> = Vec::new();
+        let mut held = HeldKeys::default();
         // A keymap change comes as a burst of events: the ones queued are
         // handled first, then the grabs follow once.
         let mut dirty = false;
@@ -2124,6 +2157,9 @@ impl Listener {
                     dirty = true;
                     None
                 }
+                // A key already held for a hotkey only repeats: the
+                // modifiers pressed since do not make it another hotkey.
+                Event::KeyPress(press) if held.is_held(press.detail) => None,
                 Event::KeyPress(press) => {
                     let state = u16::from(press.state);
                     let id = lock(&self.state)
@@ -2135,33 +2171,26 @@ impl Listener {
                                 .is_some_and(|t| t.matches(press.detail, state))
                         })
                         .map(|h| h.id.clone());
-                    if id.is_none() {
-                        hand_on(self.session, press.detail, ShortcutEvent::Pressed);
-                    }
-                    id.and_then(|id| {
-                        if !held.iter().any(|(k, _)| *k == press.detail) {
-                            held.push((press.detail, id.clone()));
+                    match id {
+                        Some(id) => held
+                            .press(press.detail, &id)
+                            .then_some(Signal::Key(id, ShortcutEvent::Pressed)),
+                        None => {
+                            hand_on(self.session, press.detail, ShortcutEvent::Pressed);
+                            None
                         }
-                        repeats
-                            .filter(&id, true)
-                            .map(|event| Signal::Key(id, event))
-                    })
+                    }
                 }
                 // A release counts whatever modifiers went up first, and the
                 // key it was pressed on, also after a regrab.
-                Event::KeyRelease(release) => {
-                    let index = held
-                        .iter()
-                        .position(|(keycode, _)| *keycode == release.detail);
-                    if index.is_none() {
+                Event::KeyRelease(release) => match held.release(release.detail) {
+                    Some((id, true)) => Some(Signal::Key(id, ShortcutEvent::Released)),
+                    Some((_, false)) => None,
+                    None => {
                         hand_on(self.session, release.detail, ShortcutEvent::Released);
+                        None
                     }
-                    index.map(|index| held.remove(index).1).and_then(|id| {
-                        repeats
-                            .filter(&id, false)
-                            .map(|event| Signal::Key(id, event))
-                    })
-                }
+                },
                 Event::ClientMessage(message) if message.window == self.window => break,
                 _ => None,
             };
@@ -2731,10 +2760,14 @@ mod tests {
                 target: request.target,
                 property: request.property,
             };
+            // Checked, a round trip: the thread drops the connection next,
+            // and closing a socket with events still unread resets it, which
+            // can lose the answer before the server handled it.
             connection
                 .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                .unwrap()
+                .check()
                 .unwrap();
-            connection.flush().unwrap();
             got
         });
         started.recv().unwrap();
@@ -3092,6 +3125,75 @@ mod tests {
         );
         hotkey.close();
         escape.close();
+    }
+
+    #[test]
+    fn a_held_key_goes_up_once_for_its_hotkey() {
+        let mut held = HeldKeys::default();
+        assert!(held.press(70, "hold"));
+        assert!(held.is_held(70));
+        assert!(!held.press(70, "toggle"));
+        assert_eq!(held.release(70), Some(("hold".into(), true)));
+        assert_eq!(held.release(70), None);
+        assert!(held.press(70, "toggle"));
+    }
+
+    #[test]
+    fn a_hotkey_with_two_keys_is_down_while_either_is() {
+        let mut held = HeldKeys::default();
+        assert!(held.press(75, "hold"));
+        assert!(!held.press(33, "hold"));
+        assert_eq!(held.release(75), Some(("hold".into(), false)));
+        assert_eq!(held.release(33), Some(("hold".into(), true)));
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn a_held_key_stays_its_hotkey_when_a_modifier_joins() {
+        let binding = |id: &str, trigger: &str| NewBinding {
+            id: id.into(),
+            description: id.into(),
+            triggers: vec![trigger.into()],
+        };
+        let (grabs, _, signals) = Grabs::bind(&[
+            binding("hold", "CTRL+Pause"),
+            binding("toggle", "CTRL+SHIFT+Pause"),
+        ])
+        .unwrap();
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        let fake = |kind, keysym| {
+            let keycode = keymap.keycode(keysym).unwrap();
+            connection
+                .xtest_fake_input(kind, keycode, CURRENT_TIME, root, 0, 0, 0)
+                .unwrap();
+            connection.flush().unwrap();
+            std::thread::sleep(KEY_GAP);
+        };
+        fake(xproto::KEY_PRESS_EVENT, XK_CONTROL_L);
+        fake(xproto::KEY_PRESS_EVENT, 0xff13);
+        fake(xproto::KEY_PRESS_EVENT, XK_SHIFT_L);
+        // What auto-repeat sends: Pause again, now with Shift.
+        fake(xproto::KEY_PRESS_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, XK_SHIFT_L);
+        // Toggle's own press afterwards still counts.
+        fake(xproto::KEY_PRESS_EVENT, XK_SHIFT_L);
+        fake(xproto::KEY_PRESS_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, XK_SHIFT_L);
+        fake(xproto::KEY_RELEASE_EVENT, XK_CONTROL_L);
+        let key = |id: &str, event| Some(Signal::Key(id.into(), event));
+        assert_eq!(next_signal(&signals), key("hold", ShortcutEvent::Pressed));
+        assert_eq!(next_signal(&signals), key("hold", ShortcutEvent::Released));
+        assert_eq!(next_signal(&signals), key("toggle", ShortcutEvent::Pressed));
+        assert_eq!(
+            next_signal(&signals),
+            key("toggle", ShortcutEvent::Released)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(signals.try_recv().ok(), None);
+        grabs.close();
     }
 
     /// Waits up to two seconds for the next signal.

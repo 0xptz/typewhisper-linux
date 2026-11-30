@@ -129,12 +129,18 @@ pub fn record(
 
     let done: Rc<dyn Fn(Outcome)> = Rc::new(done);
     let replacing = Rc::new(replacing);
+    // The user ended the dialog: a grab test that answers later must not
+    // set the key it checked.
+    let ended = Rc::new(Cell::new(false));
     remove.connect_clicked(glib::clone!(
         #[weak]
         dialog,
         #[strong]
         done,
+        #[strong]
+        ended,
         move |_| {
+            ended.set(true);
             done(Outcome::Clear);
             dialog.close();
         }
@@ -142,7 +148,10 @@ pub fn record(
     cancel.connect_clicked(glib::clone!(
         #[weak]
         dialog,
+        #[strong]
+        ended,
         move |_| {
+            ended.set(true);
             dialog.close();
         }
     ));
@@ -173,6 +182,8 @@ pub fn record(
         done,
         #[strong]
         replacing,
+        #[strong]
+        ended,
         #[upgrade_or]
         glib::Propagation::Stop,
         move |controller, _, keycode, state| {
@@ -220,6 +231,8 @@ pub fn record(
                             checking,
                             #[strong]
                             done,
+                            #[strong]
+                            ended,
                             async move {
                                 let probed = trigger.clone();
                                 let answer = tw_platform::x11::unblock(move || {
@@ -227,6 +240,9 @@ pub fn record(
                                 })
                                 .await;
                                 checking.set(false);
+                                if ended.get() {
+                                    return;
+                                }
                                 match answer {
                                     // The key is pressed now, so the layout
                                     // has it, maybe in another group.
@@ -317,7 +333,10 @@ pub fn record(
     dialog.connect_closed(glib::clone!(
         #[strong]
         inhibited,
+        #[strong]
+        ended,
         move |_| {
+            ended.set(true);
             if let Some(toplevel) = inhibited.borrow_mut().take() {
                 toplevel.restore_system_shortcuts();
             }
