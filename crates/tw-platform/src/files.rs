@@ -103,8 +103,103 @@ fn write_through(
     })();
     if written.is_err() {
         let _ = fs::remove_file(temporary);
+        return written;
     }
+    sync_folder(path);
     written
+}
+
+/// Syncs the folder of `path`, so that a rename into it survives a power
+/// loss: syncing the file alone does not make its new name durable. The
+/// file is in place already, so a folder that cannot be synced, as on some
+/// FUSE and network file systems, does not make the write fail.
+fn sync_folder(path: &Path) {
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    if let Ok(folder) = File::open(folder) {
+        let _ = folder.sync_all();
+    }
+}
+
+/// The file to write in place of `path`: the target of a link, so that the
+/// link stays, or `path` itself when it is no link or its target is gone.
+pub fn link_target(path: &Path) -> PathBuf {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+        }
+        _ => path.to_owned(),
+    }
+}
+
+/// Moves a file the app cannot use out of the way, to
+/// `<name>.<tag>-<yyyymmddThhmmssZ>` next to it, with `-1`, `-2` and so on
+/// added when that name is taken, so that an earlier copy is never
+/// replaced. Gives the new path. The file keeps its mode. A link is moved
+/// itself, not its target.
+pub fn set_aside(path: &Path, tag: &str) -> io::Result<PathBuf> {
+    set_aside_at(path, tag, std::time::SystemTime::now())
+}
+
+fn set_aside_at(path: &Path, tag: &str, time: std::time::SystemTime) -> io::Result<PathBuf> {
+    let name = path.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} has no file name", path.display()),
+        )
+    })?;
+    let base = format!("{}.{tag}-{}", name.to_string_lossy(), utc_stamp(time));
+    for n in 0u32.. {
+        let mut aside = OsString::from(&base);
+        if n > 0 {
+            aside.push(format!("-{n}"));
+        }
+        let aside = path.with_file_name(aside);
+        // The app runs once per user, so nothing takes the name between the
+        // look and the rename.
+        match fs::symlink_metadata(&aside) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::rename(path, &aside)?;
+                return Ok(aside);
+            }
+            Err(error) => return Err(error),
+            Ok(_) => {}
+        }
+    }
+    unreachable!("a free name is found before the counter runs out")
+}
+
+/// `yyyymmddThhmmssZ` in UTC, which sorts by time and says it is UTC.
+fn utc_stamp(time: std::time::SystemTime) -> String {
+    let seconds = time
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let (year, month, day) = civil_date((seconds / 86_400) as i64);
+    let rest = seconds % 86_400;
+    format!(
+        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
+}
+
+/// The calendar date of a day since 1970-01-01 (Howard Hinnant's
+/// algorithm), for file names with a date, as the app has no date library.
+pub fn civil_date(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 /// `settings.json` gives `settings.json.<pid>-<n>.tmp`, a name of this
@@ -312,6 +407,68 @@ mod tests {
         assert_eq!(mode(&inner), 0o755);
         assert_eq!(mode(&outside), 0o644);
         assert_eq!(mode(&folder.0), 0o755);
+    }
+
+    #[test]
+    fn dates_files_in_utc() {
+        assert_eq!(civil_date(0), (1970, 1, 1));
+        assert_eq!(civil_date(20_513), (2026, 3, 1));
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_005);
+        assert_eq!(utc_stamp(time), "20270115T080005Z");
+    }
+
+    #[test]
+    fn sets_a_file_aside_without_replacing_an_earlier_copy() {
+        let folder = Folder::new("aside");
+        let path = folder.0.join("settings.json");
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_005);
+        let mut asides = Vec::new();
+        for text in ["first", "second", "third"] {
+            fs::write(&path, text).unwrap();
+            fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+            asides.push(set_aside_at(&path, "broken", time).unwrap());
+            assert!(!path.exists());
+        }
+        let names: Vec<_> = asides
+            .iter()
+            .map(|p| p.file_name().unwrap().to_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "settings.json.broken-20270115T080005Z",
+                "settings.json.broken-20270115T080005Z-1",
+                "settings.json.broken-20270115T080005Z-2",
+            ]
+        );
+        assert_eq!(fs::read_to_string(&asides[0]).unwrap(), "first");
+        assert_eq!(fs::read_to_string(&asides[2]).unwrap(), "third");
+        assert_eq!(mode(&asides[1]), 0o600);
+        assert!(set_aside(&path, "broken").is_err());
+    }
+
+    #[test]
+    fn writes_through_a_link_to_its_target() {
+        let folder = Folder::new("follow");
+        let target = folder.0.join("dotfiles-settings.json");
+        fs::write(&target, "old").unwrap();
+        let path = folder.0.join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert_eq!(link_target(&path), fs::canonicalize(&target).unwrap());
+        write_private(&link_target(&path), b"new").unwrap();
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+
+        // A link whose target is gone is replaced.
+        fs::remove_file(&target).unwrap();
+        assert_eq!(link_target(&path), path);
+        let plain = folder.0.join("plain");
+        assert_eq!(link_target(&plain), plain);
     }
 
     #[test]
