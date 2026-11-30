@@ -207,17 +207,32 @@ impl Paused {
 
     /// Adds players, each connection once.
     fn add(&self, players: &[Player]) {
-        self.keep(players.iter().cloned().map(Held::new).collect());
-    }
-
-    /// Takes back players to look at again, each connection once.
-    fn keep(&self, held: Vec<Held>) {
         let mut paused = self.0.borrow_mut();
-        for held in held {
-            if !paused.iter().any(|h| h.player.owner == held.player.owner) {
-                paused.push(held);
+        for player in players {
+            if !paused.iter().any(|h| h.player.owner == player.owner) {
+                paused.push(Held::new(player.clone()));
             }
         }
+    }
+
+    /// The players held now.
+    fn held(&self) -> Vec<Held> {
+        self.0.borrow().clone()
+    }
+
+    /// Follows `plan`: the players it looks at again stay as it holds them,
+    /// those it resumes stay until their `Play` succeeded, and the others
+    /// are let go.
+    fn follow(&self, plan: &Plan) {
+        self.0.borrow_mut().retain_mut(|held| {
+            let owner = &held.player.owner;
+            if let Some(later) = plan.later.iter().find(|l| l.player.owner == *owner) {
+                *held = later.clone();
+                true
+            } else {
+                plan.play.iter().any(|p| p.owner == *owner)
+            }
+        });
     }
 
     fn answered(&self, player: &Player) {
@@ -232,10 +247,6 @@ impl Paused {
         self.0
             .borrow_mut()
             .retain(|h| h.player.owner != player.owner);
-    }
-
-    fn take(&self) -> Vec<Held> {
-        std::mem::take(&mut self.0.borrow_mut())
     }
 }
 
@@ -269,9 +280,8 @@ pub async fn serve(
                     if let Either::Left((command, _)) = future::select(received, wait).await {
                         break command;
                     }
-                    let left = resume(&bus, &paused.take()).await;
-                    let done = left.is_empty();
-                    paused.keep(left);
+                    resume(&bus, &paused).await;
+                    let done = paused.is_empty();
                     attempts += 1;
                     if done || attempts == RESUME_ATTEMPTS {
                         break commands.recv().await;
@@ -285,12 +295,11 @@ pub async fn serve(
 /// Resumes the paused players at once and waits at most `timeout`, for
 /// when the app quits.
 pub fn resume_now(bus: &impl Bus, paused: &Paused, timeout: Duration) {
-    let held = paused.take();
-    if held.is_empty() {
+    if paused.is_empty() {
         return;
     }
     async_io::block_on(async {
-        let resumed = resume(bus, &held);
+        let resumed = resume(bus, paused);
         pin_mut!(resumed);
         if let Either::Right(_) = future::select(resumed, Timer::after(timeout)).await {
             eprintln!("typewhisper: the media players did not resume in time");
@@ -329,32 +338,29 @@ async fn pause_playing(bus: &impl Bus, paused: &Paused) {
     }
 }
 
-/// Resumes the `held` players as [`plan`] says, and returns those to look
-/// at again: all of them when the bus did not list the players, those the
-/// plan keeps, and those whose `Play` failed.
-async fn resume(bus: &impl Bus, held: &[Held]) -> Vec<Held> {
+/// Resumes the `paused` players as [`plan`] says. They stay held while
+/// that runs, so that quitting meanwhile still resumes them; each is let go
+/// once its `Play` succeeded. Those held afterwards are looked at again: all
+/// of them when the bus did not list the players, those the plan keeps, and
+/// those whose `Play` failed.
+async fn resume(bus: &impl Bus, paused: &Paused) {
+    let held = paused.held();
     let listing = match bus.players().await {
         Ok(listing) => listing,
         Err(error) => {
             eprintln!("typewhisper: listing the media players: {error}");
-            return held.to_vec();
+            return;
         }
     };
-    let Plan { play, mut later } = plan(held, &listing);
-    let calls = play
-        .iter()
-        .map(|p| async move { (p, bus.call(&p.owner, "Play").await) });
-    for (player, resumed) in future::join_all(calls).await {
-        if let Err(error) = resumed {
-            eprintln!("typewhisper: resuming {}: {error}", player.name);
-            later.extend(
-                held.iter()
-                    .find(|h| h.player.owner == player.owner)
-                    .cloned(),
-            );
+    let plan = plan(&held, &listing);
+    paused.follow(&plan);
+    let calls = plan.play.iter().map(|player| async move {
+        match bus.call(&player.owner, "Play").await {
+            Ok(()) => paused.remove(player),
+            Err(error) => eprintln!("typewhisper: resuming {}: {error}", player.name),
         }
-    }
-    later
+    });
+    future::join_all(calls).await;
 }
 
 /// Every MPRIS player on the bus with its state. A player that does not
@@ -484,6 +490,8 @@ mod tests {
         failing_lists: std::cell::Cell<u32>,
         /// Owners of players that do not answer.
         silent: RefCell<Vec<String>>,
+        /// Owners of players that take a while to act on a call.
+        slow: RefCell<Vec<String>>,
     }
 
     impl FakeBus {
@@ -534,6 +542,10 @@ mod tests {
 
         async fn call(&self, owner: &str, method: &str) -> Result<(), CallError> {
             self.calls.borrow_mut().push(format!("{method} {owner}"));
+            let slow = self.slow.borrow().iter().any(|o| o == owner);
+            if slow {
+                Timer::after(Duration::from_millis(200)).await;
+            }
             if self.refusing == Some(owner) {
                 return Err(CallError::Refused("refused".into()));
             }
@@ -745,8 +757,8 @@ mod tests {
         assert_eq!(bus.status(":1.1"), Status::Paused);
         assert!(!paused.is_empty());
         bus.late.borrow_mut().clear();
-        let left = async_io::block_on(resume(&bus, &paused.take()));
-        assert!(left.is_empty());
+        async_io::block_on(resume(&bus, &paused));
+        assert!(paused.is_empty());
         assert_eq!(bus.status(":1.1"), Status::Playing);
         assert_eq!(bus.status(":1.2"), Status::Paused);
         assert_eq!(*bus.calls.borrow(), ["Pause :1.1", "Play :1.1"]);
@@ -798,6 +810,44 @@ mod tests {
     }
 
     #[test]
+    fn quitting_while_players_resume_resumes_those_still_paused() {
+        let bus = FakeBus::with(&[
+            player("vlc", ":1.1", Status::Playing),
+            player("mpv", ":1.2", Status::Playing),
+        ]);
+        let paused = Paused::default();
+        async_io::block_on(pause_playing(&bus, &paused));
+        bus.slow.borrow_mut().push(":1.1".into());
+        {
+            let under_way = resume(&bus, &paused);
+            pin_mut!(under_way);
+            let wait = Timer::after(Duration::from_millis(30));
+            let begun = async_io::block_on(future::select(under_way, wait));
+            // mpv plays again; vlc has not acted on its `Play` yet.
+            assert!(matches!(begun, Either::Right(_)));
+            assert_eq!(bus.status(":1.2"), Status::Playing);
+            assert_eq!(bus.status(":1.1"), Status::Paused);
+            let waiting = paused.held();
+            assert_eq!(waiting.len(), 1);
+            assert_eq!(waiting[0].player.owner, ":1.1");
+            // The app quits, and the resume under way ends with it.
+        }
+        resume_now(&bus, &paused, Duration::from_secs(1));
+        assert_eq!(bus.status(":1.1"), Status::Playing);
+        assert!(paused.is_empty());
+        assert_eq!(
+            *bus.calls.borrow(),
+            [
+                "Pause :1.1",
+                "Pause :1.2",
+                "Play :1.1",
+                "Play :1.2",
+                "Play :1.1"
+            ]
+        );
+    }
+
+    #[test]
     fn a_player_that_refuses_to_pause_is_not_resumed() {
         let bus = Rc::new(FakeBus {
             players: RefCell::new(vec![
@@ -809,7 +859,7 @@ mod tests {
         });
         let paused = Paused::default();
         async_io::block_on(pause_playing(&bus, &paused));
-        assert_eq!(paused.take().len(), 1);
+        assert_eq!(paused.held().len(), 1);
     }
 
     #[test]
