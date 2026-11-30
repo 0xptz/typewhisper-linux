@@ -35,3 +35,7 @@ ZIP in the bare GNOME runtime. The release workflow runs both, see
 [docs/plugin-releases.md](../docs/plugin-releases.md).
 
 Results of the first run are in [docs/spike-2026-11.md](../docs/spike-2026-11.md).
+
+`appimage/build-appimage.sh` builds the AppImage in a container from `appimage/Dockerfile`
+with linuxdeploy and its GTK plugin. `appimage/apprun-hook.sh` runs at every start: it
+points the app at the bundled plugins and writes the `.desktop` file the portals need.
