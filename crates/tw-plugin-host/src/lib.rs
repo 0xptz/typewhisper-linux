@@ -562,7 +562,16 @@ impl PluginProcess {
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
         let waiting = background.map(|read| Waiting::new(read, child.id(), limits.wait_check));
         let child = Arc::new(Mutex::new(child));
-        let watchdog = Watchdog::start(Arc::clone(&child), waiting)?;
+        let watchdog = match Watchdog::start(Arc::clone(&child), waiting) {
+            Ok(watchdog) => watchdog,
+            Err(e) => {
+                // No process owns the plugin yet, so nothing else would reap it.
+                let mut child = lock(&child);
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.into());
+            }
+        };
         let mut process = Self {
             child,
             input,
