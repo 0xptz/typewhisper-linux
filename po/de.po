@@ -672,6 +672,11 @@ msgstr "Wenn {engine} als Engine ausgewählt ist, wird aufgenommenes Audio zur T
 msgid "{engine} rejected the API key. Replace it in the TypeWhisper window."
 msgstr "{engine} hat den API-Schlüssel abgelehnt. Ersetze ihn im TypeWhisper-Fenster."
 
+#. Leave {detail} and {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "{engine} could not complete the request: {detail}"
+msgstr "{engine} konnte die Anfrage nicht abschließen: {detail}"
+
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "This {engine} key does not have permission for the request."
@@ -701,11 +706,6 @@ msgstr "Zeitüberschreitung bei {engine}. Versuche es erneut."
 #: crates/typewhisper/src/cloud.rs
 msgid "Recording exceeds {engine}'s upload limit. Use a shorter recording."
 msgstr "Die Aufnahme überschreitet das Upload-Limit von {engine}. Verwende eine kürzere Aufnahme."
-
-#. Leave {detail} and {engine} as it is.
-#: crates/typewhisper/src/cloud.rs
-msgid "{engine} could not complete the request: {detail}"
-msgstr "{engine} konnte die Anfrage nicht abschließen: {detail}"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs

@@ -672,6 +672,11 @@ msgstr ""
 msgid "{engine} rejected the API key. Replace it in the TypeWhisper window."
 msgstr ""
 
+#. Leave {detail} and {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "{engine} could not complete the request: {detail}"
+msgstr ""
+
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "This {engine} key does not have permission for the request."
@@ -700,11 +705,6 @@ msgstr ""
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "Recording exceeds {engine}'s upload limit. Use a shorter recording."
-msgstr ""
-
-#. Leave {detail} and {engine} as it is.
-#: crates/typewhisper/src/cloud.rs
-msgid "{engine} could not complete the request: {detail}"
 msgstr ""
 
 #. Leave {engine} as it is.
