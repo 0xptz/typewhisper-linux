@@ -70,9 +70,9 @@ The Flatpak sandbox does not see the desktop's sound themes, so it offers only t
 app's own sounds and the user's files.
 
 Each hotkey of the macOS app is its own global shortcut: hybrid, push-to-talk and
-toggle, cancel, and copying or pasting the last transcription. The desktop assigns
-the keys. Only hybrid suggests one, Ctrl+Alt+D; the Hotkeys page shows the keys and
-opens the desktop's settings for them. Esc cancels a running dictation as on macOS:
+toggle, cancel, and copying or pasting the last transcription. On GNOME and KDE
+Plasma the desktop assigns the keys. Only hybrid suggests one, Ctrl+Alt+D; the
+Hotkeys page shows the keys and opens the desktop's settings for them. Esc cancels a running dictation as on macOS:
 on GNOME through the GNOME Shell extension, on other desktops through a second
 portal session that holds Esc only while the dictation runs. Pausing the hotkeys
 from the status menu frees their keys until they are resumed.
@@ -80,14 +80,26 @@ from the status menu frees their keys until they are resumed.
 X11 sessions, such as Cinnamon, MATE and XFCE, have neither the RemoteDesktop nor
 the GlobalShortcuts portal. There the app does without them: it puts the text on
 the clipboard itself, presses the paste keys through the XTEST extension and
-grabs its keys on the X server. Hybrid gets Ctrl+Alt+D and Esc cancels a running
-dictation; the other hotkeys have no key, as the desktop has no settings for
-them. A key that another app holds stays with that app. The keys follow changes
+grabs its keys on the X server, from the first start on, without a setup step.
+Hybrid starts with Ctrl+Alt+D and Esc cancels a running dictation. As the desktop
+has no settings for the app's keys, the Hotkeys page records them, as on macOS:
+each hotkey can have one or more keys, a click on a key records another in its
+place, and a key that another hotkey had moves to the new one. A key needs Ctrl,
+Alt or Super, except F1 to F24, Insert, Pause and the media keys; Ctrl+V,
+Ctrl+Shift+V and Shift+Insert stay free for pasting, and the keys the X server or
+the window manager keep, such as Ctrl+Alt+F1 or Alt+Tab, are refused. Modifier
+keys alone, such as Ctrl+Shift, cannot be a hotkey on X11. A key that another app
+grabbed is refused while recording, and a recorded key that another app took
+later shows "Taken by another app" with "Try Again". The window manager's own
+shortcuts are not seen as taken on Cinnamon, which grabs them through XInput 2:
+recording Ctrl+Alt+T there takes it from Cinnamon's terminal shortcut. The keys
+are kept in `settings.json` under `x11HotkeyTriggers`, in the XDG shortcuts
+format such as `CTRL+ALT+d`, and are not part of sync. The keys follow changes
 of the keyboard layout, such as `setxkbmap` or `xmodmap`, and work with Caps Lock,
 Num Lock and Scroll Lock on, whichever modifier the layout puts them on. With
 several layouts, the key is the one that types the letter in the first layout
-that has it, in every layout. The open X11 and AppImage
-items are planned in [docs/x11-2026-11.md](docs/x11-2026-11.md).
+that has it, in every layout. How the X11 and AppImage items of November 2026
+were decided and done is in [docs/x11-2026-11.md](docs/x11-2026-11.md).
 
 ## Layout
 
@@ -170,7 +182,8 @@ target/release/typewhisper
 The script builds the release, installs a `.desktop` file that points at it and
 copies the Parakeet, Whisper, Groq and OpenAI-compatible plugins to
 `~/.local/share/typewhisper/plugins`. The desktop portals refuse an app ID
-without a matching `.desktop` file. In the window, set up the hotkeys, allow
+without a matching `.desktop` file. In the window, set up the hotkeys (an X11
+session binds them by itself), allow
 typing (on GNOME, switch on "Allow Remote Interaction" in the dialog) and
 download the speech model. Under Engine, pick Whisper and one of its models to
 dictate with it instead of Parakeet, or Groq with your Groq API key. For a

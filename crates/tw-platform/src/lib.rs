@@ -13,6 +13,7 @@ pub mod files;
 pub mod gain;
 pub mod i18n;
 pub mod insert;
+pub mod keys;
 pub mod media;
 pub mod microphones;
 pub mod portal;
