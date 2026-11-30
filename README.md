@@ -82,7 +82,10 @@ grabs its keys on the X server, from the first start on, without a setup step.
 Hybrid starts with Ctrl+Alt+D and Esc cancels a running dictation. As the desktop
 has no settings for the app's keys, the Hotkeys page records them, as on macOS:
 each hotkey can have one or more keys, a click on a key records another in its
-place, and a key that another hotkey had moves to the new one. A key needs Ctrl,
+place, and a key that another hotkey had moves to the new one. A hotkey with
+several keys stays down while any of them is held, and a held key stays its
+hotkey when another modifier joins, so holding F9 for push-to-talk and pressing
+Shift does not also trigger Shift+F9. A key needs Ctrl,
 Alt or Super, except F1 to F24, Insert, Pause and the media keys; Ctrl+V (also
 with Shift, Alt or Super) and Shift+Insert stay free for pasting, and the keys
 the X server or the window manager keep, such as Ctrl+Alt+F1 or Alt+Tab, are
