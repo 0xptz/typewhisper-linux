@@ -11,6 +11,7 @@ The microphone is a pipe source that reads raw s16le 16 kHz mono from a FIFO:
 Silence goes before (default 0.5 s) and after (default 1.0 s) the file. Takes
 mono 16-bit WAVs at any rate and resamples them linearly to 16 kHz."""
 import array
+import os
 import sys
 import time
 import wave
@@ -44,10 +45,20 @@ samples += speech
 samples += array.array("h", bytes(2 * int(tail * RATE)))
 data = samples.tobytes()
 
-with open(fifo, "wb", buffering=0) as out:
+# Opened for reading too and without blocking: PipeWire's pipe source does
+# not keep the FIFO open for reading at all times, and opening it for writing
+# alone waits for a reader, maybe for ever. A chunk the pipe has no room for
+# is dropped, as a microphone's sound would be, so the timing stays real.
+out = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+try:
     start = time.monotonic()
     for offset in range(0, len(data), CHUNK * 2):
-        out.write(data[offset:offset + CHUNK * 2])
+        try:
+            os.write(out, data[offset:offset + CHUNK * 2])
+        except BlockingIOError:
+            pass
         due = start + (offset // 2 + CHUNK) / RATE
         time.sleep(max(0.0, due - time.monotonic()))
+finally:
+    os.close(out)
 print(f"played {len(samples) / RATE:.2f} s from {wav_path}", flush=True)
