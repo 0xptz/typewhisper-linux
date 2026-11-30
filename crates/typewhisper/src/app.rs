@@ -2476,10 +2476,31 @@ fn load_hotkeys(x11: bool) -> Stored {
     let Ok(dir) = tw_platform::state_dir() else {
         return Stored::default();
     };
-    match std::fs::read_to_string(dir.join(hotkeys::stored_file(x11))) {
-        Ok(text) => Stored::from_json(&text),
-        Err(_) if !x11 && dir.join("shortcut-bound").exists() => Stored::from_first_version(),
-        Err(_) => Stored::default(),
+    let path = dir.join(hotkeys::stored_file(x11));
+    // The file is a cache the next bind rewrites, so a broken one is only
+    // logged and not set aside.
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Stored::from_json(&text).unwrap_or_else(|error| {
+            eprintln!(
+                "typewhisper: {} is broken ({error}); the hotkeys start afresh",
+                path.display()
+            );
+            Stored::default()
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if !x11 && dir.join("shortcut-bound").exists() {
+                Stored::from_first_version()
+            } else {
+                Stored::default()
+            }
+        }
+        Err(error) => {
+            eprintln!(
+                "typewhisper: reading {}: {error}; the hotkeys start afresh",
+                path.display()
+            );
+            Stored::default()
+        }
     }
 }
 
