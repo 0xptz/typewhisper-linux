@@ -531,8 +531,9 @@ impl Candidate {
     /// without modifiers (`base`) and with Shift (`shifted`), as GNOME
     /// Settings does: Shift+Tab is Tab, Alt+SysRq is Print, a keypad key
     /// with Num Lock off is its digit, a key whose Shift level is a digit is
-    /// that digit (the number row of AZERTY layouts), and a letter is lower
-    /// case.
+    /// that digit (the number row of AZERTY, Czech, Slovak or Lithuanian
+    /// layouts, whose base level is a Latin-1, Latin-2 or Baltic letter), and
+    /// a letter is lower case.
     pub fn normalize(base: u32, shifted: u32, mods: Mods) -> Self {
         let is_digit = |sym: u32| (0x30..=0x39).contains(&sym);
         let keysym = match base {
@@ -541,7 +542,7 @@ impl Candidate {
             sym if (XK_KP_HOME..=XK_KP_DELETE).contains(&sym) && by_keysym(shifted).is_some() => {
                 shifted
             }
-            sym if sym < 0x100 && !is_digit(sym) && is_digit(shifted) => shifted,
+            sym if !is_digit(sym) && is_digit(shifted) => shifted,
             // Upper-case Latin-1 letters, apart from ×.
             sym if (0x41..=0x5a).contains(&sym)
                 || ((0xc0..=0xde).contains(&sym) && sym != 0xd7) =>
@@ -619,7 +620,9 @@ pub fn check(candidate: &Candidate) -> Verdict {
 }
 
 /// Keys a hotkey must not take: the paste keys the app presses through
-/// XTEST, which a grab would catch so that nothing gets pasted, the keys the
+/// XTEST, which a grab would catch so that nothing gets pasted, and with them
+/// every other combination of V with Ctrl, because the user may still hold
+/// Alt or Super from the hotkey when the paste comes, the keys the
 /// X server keeps for switching to a console or ending the session, and the
 /// window manager's Alt+Tab and Alt+F4.
 fn is_reserved(mods: Mods, name: &str) -> bool {
@@ -636,7 +639,7 @@ fn is_reserved(mods: Mods, name: &str) -> bool {
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=12).contains(&n));
     match name {
-        "v" => only(true, false, false) || only(true, false, true),
+        "v" => mods.ctrl,
         "Insert" => only(false, false, true),
         "Delete" | "BackSpace" => mods.ctrl && mods.alt,
         "Tab" => only(false, true, false),
@@ -767,6 +770,12 @@ mod tests {
         assert_eq!(Candidate::normalize(u32::from(b'D'), 0, CTRL).keysym, 0x64);
         assert_eq!(Candidate::normalize(0xc4, 0xc4, CTRL).keysym, 0xe4);
         assert_eq!(Candidate::normalize(0xd7, 0xf7, CTRL).keysym, 0xd7);
+        // Czech: the 2 key types ě (Latin-2) and gives 2 with Shift.
+        assert_eq!(Candidate::normalize(0x1ec, 0x32, CTRL).keysym, 0x32);
+        // Lithuanian: the 1 key types ą.
+        assert_eq!(Candidate::normalize(0x1b1, 0x31, CTRL).keysym, 0x31);
+        // Czech ý is Latin-1.
+        assert_eq!(Candidate::normalize(0xfd, 0x37, CTRL).keysym, 0x37);
     }
 
     #[test]
@@ -817,7 +826,15 @@ mod tests {
             ),
             reserved
         );
-        assert_eq!(verdict(CTRL_ALT, 0x76), ok("CTRL+ALT+v"));
+        // With Alt or Super still held from the hotkey, the app's own Ctrl+V
+        // would be one of these.
+        assert_eq!(verdict(CTRL_ALT, 0x76), reserved, "Ctrl+Alt+V");
+        assert_eq!(
+            verdict(Mods { logo: true, ..CTRL }, 0x76),
+            reserved,
+            "Ctrl+Super+V"
+        );
+        assert_eq!(verdict(ALT, 0x76), ok("ALT+v"));
         assert_eq!(verdict(SHIFT, 0xff63), reserved, "Shift+Insert");
         assert_eq!(verdict(CTRL, 0xff63), ok("CTRL+Insert"));
         assert_eq!(verdict(CTRL_ALT, 0xffbf), reserved, "Ctrl+Alt+F2");
