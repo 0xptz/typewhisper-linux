@@ -184,7 +184,7 @@ async fn serve(
     events: async_channel::Sender<Event>,
     registered: Rc<Cell<bool>>,
 ) -> zbus::Result<()> {
-    let connection = zbus::Connection::session().await?;
+    let connection = tw_platform::bus::session().await?;
     let bus = zbus::fdo::DBusProxy::new(&connection).await?;
     // A watcher that starts later, or starts again after a crash, learns of
     // the item from a new registration.
