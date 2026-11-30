@@ -336,6 +336,9 @@ const FALLBACK_THEME: &str = "freedesktop";
 /// name, then the name shortened at its last `-`, so that
 /// `message-new-instant` falls back to `message-new` and `message`. A
 /// `.disabled` file switches the sound off and ends the search.
+///
+/// A name that is not one file name, such as `../x` from a setting synced
+/// from another computer, finds nothing.
 pub fn theme_sound(folders: &[PathBuf], theme: &str, name: &str) -> Option<PathBuf> {
     find(folders, theme, &shortened(name))
 }
@@ -353,7 +356,22 @@ enum Found {
     Nothing,
 }
 
+/// Whether `name` can stand for a sound file in a theme folder: one visible
+/// file name without control characters. The sound name may come from a
+/// setting synced from another computer, so it must not lead out of the
+/// folder. The theme names are not checked, as libcanberra does not: they
+/// come from the desktop's settings and the `index.theme` files, which are
+/// local and as trusted as the user.
+fn is_sound_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(|c: char| c == '/' || c.is_control())
+}
+
 fn find(folders: &[PathBuf], theme: &str, names: &[String]) -> Option<PathBuf> {
+    if !names.iter().all(|name| is_sound_name(name)) {
+        return None;
+    }
     let mut themes = vec![theme];
     if theme != FALLBACK_THEME {
         themes.push(FALLBACK_THEME);
@@ -662,6 +680,40 @@ mod tests {
             Some(system.join("freedesktop/stereo/dialog-warning.oga"))
         );
         assert_eq!(theme_sound(&folders, "__custom", "message"), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finds_only_sounds_inside_the_theme_folders() {
+        let root = std::env::temp_dir().join(format!("tw-sound-escape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let system = root.join("system");
+        std::fs::create_dir_all(system.join("freedesktop/stereo")).unwrap();
+        std::fs::write(root.join("outside.oga"), "").unwrap();
+        std::fs::write(system.join(".hidden.oga"), "").unwrap();
+        std::fs::write(system.join("freedesktop/stereo/Front_Center.oga"), "").unwrap();
+        let folders = [system.clone()];
+        for name in [
+            "../outside",
+            "../../outside",
+            "a/b",
+            "",
+            ".hidden",
+            "bell\0",
+        ] {
+            assert_eq!(theme_sound(&folders, "freedesktop", name), None, "{name}");
+            assert!(!theme_has(&folders, "freedesktop", name), "{name}");
+        }
+        let absolute = root.join("outside");
+        assert_eq!(
+            theme_sound(&folders, "freedesktop", absolute.to_str().unwrap()),
+            None
+        );
+        // Names outside the XDG list's letters are still found.
+        assert_eq!(
+            theme_sound(&folders, "freedesktop", "Front_Center"),
+            Some(system.join("freedesktop/stereo/Front_Center.oga"))
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
