@@ -442,7 +442,7 @@ async fn insert_x11(
         if !still_wanted().await {
             return Ok(Paste::Withheld);
         }
-        let served = x11::served();
+        let served = x11::unblock(x11::watch_focus).await;
         x11::unblock(move || x11::press_paste(keys))
             .await
             .map_err(InsertError::X11)?;
