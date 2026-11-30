@@ -8,6 +8,10 @@
 //! which a Flatpak could not own: its PID is the same in every sandbox. Closing
 //! the connection removes the icon, so the item lives as long as [`Tray`].
 //!
+//! The item answers every peer on the bus: the StatusNotifierItem protocol
+//! names no host, and the one that shows the icon, such as Plasma's panel,
+//! Cinnamon's applet or waybar, is often not the watcher it registered with.
+//!
 //! The icon is drawn here as pixels, the app icon's bars in blue and in red
 //! while a dictation records, so that it needs no icon theme on the host,
 //! which cannot see icons inside a Flatpak.
@@ -353,6 +357,16 @@ impl Item {
         let interface = header.interface().map(|i| i.as_str());
         let member = header.member().map(|m| m.as_str()).unwrap_or_default();
         let body = message.body();
+        // A call with the wrong arguments gets InvalidArgs, as GDBus and
+        // zbus's own objects answer it, instead of no answer at all.
+        macro_rules! args {
+            () => {
+                match body.deserialize() {
+                    Ok(args) => args,
+                    Err(error) => return invalid_args(connection, &header, &error).await,
+                }
+            };
+        }
         match (path, interface, member) {
             (ITEM_PATH | MENU_PATH, Some(INTROSPECTABLE), "Introspect") => {
                 let xml = if path == ITEM_PATH {
@@ -364,14 +378,18 @@ impl Item {
             }
             (_, Some(PEER), "Ping") => connection.reply(&header, &()).await,
             (ITEM_PATH | MENU_PATH, Some(PROPERTIES), "Get") => {
-                let (interface, name): (String, String) = body.deserialize()?;
+                let (interface, name): (String, String) = args!();
                 match self.properties(path, &interface).remove(name.as_str()) {
                     Some(value) => connection.reply(&header, &(value,)).await,
                     None => unknown(connection, &header, "UnknownProperty").await,
                 }
             }
+            // Every property is read-only.
+            (ITEM_PATH | MENU_PATH, Some(PROPERTIES), "Set") => {
+                unknown(connection, &header, "PropertyReadOnly").await
+            }
             (ITEM_PATH | MENU_PATH, Some(PROPERTIES), "GetAll") => {
-                let (interface,): (String,) = body.deserialize()?;
+                let (interface,): (String,) = args!();
                 let properties = self.properties(path, &interface);
                 connection.reply(&header, &(properties,)).await
             }
@@ -381,7 +399,7 @@ impl Item {
                 connection.reply(&header, &()).await
             }
             (ITEM_PATH, Some(ITEM) | None, "ProvideXdgActivationToken") => {
-                let (token,): (String,) = body.deserialize()?;
+                let (token,): (String,) = args!();
                 self.token = Some(token).filter(|t| !t.is_empty());
                 connection.reply(&header, &()).await
             }
@@ -391,7 +409,7 @@ impl Item {
                 connection.reply(&header, &()).await
             }
             (MENU_PATH, Some(MENU) | None, "GetLayout") => {
-                let (parent, depth, names): (i32, i32, Vec<String>) = body.deserialize()?;
+                let (parent, depth, names): (i32, i32, Vec<String>) = args!();
                 match self.layout.find(parent) {
                     Some(node) => {
                         let layout = wire(&node.layout(depth, &names));
@@ -401,7 +419,7 @@ impl Item {
                 }
             }
             (MENU_PATH, Some(MENU) | None, "GetGroupProperties") => {
-                let (ids, names): (Vec<i32>, Vec<String>) = body.deserialize()?;
+                let (ids, names): (Vec<i32>, Vec<String>) = args!();
                 let found: Vec<(i32, HashMap<String, Variant<'static>>)> = ids
                     .iter()
                     .filter_map(|&id| self.layout.find(id))
@@ -410,7 +428,7 @@ impl Item {
                 connection.reply(&header, &(found,)).await
             }
             (MENU_PATH, Some(MENU) | None, "GetProperty") => {
-                let (id, name): (i32, String) = body.deserialize()?;
+                let (id, name): (i32, String) = args!();
                 let value = self
                     .layout
                     .find(id)
@@ -421,14 +439,12 @@ impl Item {
                 }
             }
             (MENU_PATH, Some(MENU) | None, "Event") => {
-                let (id, event, _, _): (i32, String, zbus::OwnedVariant, u32) =
-                    body.deserialize()?;
+                let (id, event, _, _): (i32, String, zbus::OwnedVariant, u32) = args!();
                 self.event(id, &event, events).await;
                 connection.reply(&header, &()).await
             }
             (MENU_PATH, Some(MENU) | None, "EventGroup") => {
-                let (group,): (Vec<(i32, String, zbus::OwnedVariant, u32)>,) =
-                    body.deserialize()?;
+                let (group,): (Vec<(i32, String, zbus::OwnedVariant, u32)>,) = args!();
                 let mut missing = Vec::new();
                 for (id, event, _, _) in group {
                     if self.layout.find(id).is_some() {
@@ -537,6 +553,20 @@ async fn unknown(
 ) -> zbus::Result<()> {
     connection
         .reply_error(header, format!("org.freedesktop.DBus.Error.{error}"), &())
+        .await
+}
+
+async fn invalid_args(
+    connection: &zbus::Connection,
+    header: &message::Header<'_>,
+    error: &zbus::Error,
+) -> zbus::Result<()> {
+    connection
+        .reply_error(
+            header,
+            "org.freedesktop.DBus.Error.InvalidArgs",
+            &(error.to_string(),),
+        )
         .await
 }
 
