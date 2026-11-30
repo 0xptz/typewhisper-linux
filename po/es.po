@@ -1545,6 +1545,11 @@ msgstr "Reiniciar"
 msgid "Try Again"
 msgstr "Volver a intentarlo"
 
+#. Leave {percent} as it is.
+#: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/pages/sound.rs
+msgid "{percent}%"
+msgstr "{percent} %"
+
 #: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/server_profiles.rs
 msgid "Transcription"
 msgstr "Transcripción"
@@ -1746,11 +1751,6 @@ msgstr "Descargando {plugin}"
 #: crates/typewhisper/src/pages/job.rs
 msgid "Installing…"
 msgstr "Instalando…"
-
-#. Leave {percent} as it is.
-#: crates/typewhisper/src/pages/job.rs
-msgid "{percent}%"
-msgstr "{percent} %"
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Input Device"

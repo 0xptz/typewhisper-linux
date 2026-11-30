@@ -7,12 +7,13 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
-use tw_platform::i18n::tr;
+use tw_platform::i18n::{tr, tr_with};
 
 use super::microphone::MicrophoneGroup;
 use super::sound::{DuckingGroup, SoundGroup, media_pause_group};
 use super::spoken_language::SpokenLanguageGroup;
 use super::{AccessRow, button, granted, row, switch_row};
+use crate::catalog::job::percent;
 use crate::engine_setup::{ModelAction, ModelState};
 use crate::output::Mode;
 use crate::silence;
@@ -82,7 +83,8 @@ impl DictationPage {
             .build();
         let model_progress_label = gtk::Label::builder()
             .css_classes(["numeric", "dim-label"])
-            .width_chars(4)
+            // "100 %" in the languages that set a space before the sign.
+            .width_chars(5)
             .xalign(1.0)
             .build();
         let model_progress = gtk::Box::builder()
@@ -330,8 +332,10 @@ impl DictationPage {
         self.set_up_button.set_visible(set_up);
         if let ModelState::Downloading(Some(fraction)) = state {
             self.model_progress_bar.set_fraction(*fraction);
-            self.model_progress_label
-                .set_label(&format!("{:.0}%", 100.0 * fraction));
+            self.model_progress_label.set_label(&tr_with(
+                "{percent}%",
+                &[("percent", &percent(*fraction).to_string())],
+            ));
         }
         self.model_progress
             .set_visible(matches!(state, ModelState::Downloading(Some(_))));

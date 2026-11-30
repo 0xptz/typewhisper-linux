@@ -1545,6 +1545,11 @@ msgstr "重新启动"
 msgid "Try Again"
 msgstr "重试"
 
+#. Leave {percent} as it is.
+#: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/pages/sound.rs
+msgid "{percent}%"
+msgstr "{percent}%"
+
 #: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/server_profiles.rs
 msgid "Transcription"
 msgstr "转录"
@@ -1746,11 +1751,6 @@ msgstr "正在下载 {plugin}"
 #: crates/typewhisper/src/pages/job.rs
 msgid "Installing…"
 msgstr "正在安装…"
-
-#. Leave {percent} as it is.
-#: crates/typewhisper/src/pages/job.rs
-msgid "{percent}%"
-msgstr "{percent}%"
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Input Device"

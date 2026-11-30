@@ -1545,6 +1545,11 @@ msgstr "再起動"
 msgid "Try Again"
 msgstr "再試行"
 
+#. Leave {percent} as it is.
+#: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/pages/sound.rs
+msgid "{percent}%"
+msgstr "{percent}%"
+
 #: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/server_profiles.rs
 msgid "Transcription"
 msgstr "文字起こし"
@@ -1746,11 +1751,6 @@ msgstr "{plugin} をダウンロード中"
 #: crates/typewhisper/src/pages/job.rs
 msgid "Installing…"
 msgstr "インストール中…"
-
-#. Leave {percent} as it is.
-#: crates/typewhisper/src/pages/job.rs
-msgid "{percent}%"
-msgstr "{percent}%"
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Input Device"
