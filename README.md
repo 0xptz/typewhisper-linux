@@ -31,6 +31,15 @@ whole, so a restored clipboard may lack a rich format, but never holds a damaged
 While the dictation is on the clipboard for the paste, it carries the hint
 `x-kde-passwordManagerHint`, so that clipboard histories such as Klipper, CopyQ and
 GPaste do not keep it, as on macOS. Text copied from the app is not marked.
+The previous content comes back also when the paste keys fail. When it cannot be
+put back, the dictation stays on the clipboard, the text still counts as inserted
+and the log says why. Pastes and copies run one after another, so a copy made
+during a paste lands after the paste's restore, and through the portals no second
+session uses up the one-time approval token or opens the desktop's dialog again.
+The app hands the desktop restored content without blocking: a type it has not
+read within 5 seconds is given up. Through the portals, a type starts only while
+the restore still has those 5 seconds left; a later request gets an error rather
+than part of the content.
 
 In X11 sessions, content on the clipboard belongs to the app that put it there and
 goes away with it. So when the app quits while it holds the clipboard, after a copy,

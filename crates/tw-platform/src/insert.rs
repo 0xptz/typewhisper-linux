@@ -8,7 +8,9 @@
 //!
 //! A session is opened per insertion and closed right after, because GNOME shows
 //! a remote-control indicator while one is open. The restore token from the first
-//! approval lets later sessions start without a dialog.
+//! approval lets later sessions start without a dialog. Each token works once,
+//! so only one session runs at a time: insertions, copies and the approval wait
+//! for each other, see [`TextInserter`].
 //!
 //! To preserve the clipboard, the session reads what the clipboard holds before
 //! the paste and offers it again afterwards. The desktop fetches it once, as it
@@ -16,6 +18,12 @@
 //! Every path reads the types in [`read_order`] and, once the `image/png` is
 //! read, leaves out the images a toolkit encodes from it ([`skips`]). A type
 //! that cannot be read in full is left out as a whole, never cut short.
+//! Writing a type starts only while it still has the full [`WRITE_TIMEOUT`]
+//! before the restore gives up; a later request is declined without data.
+//! Only a reader slower than that can be left with part of a type, as the
+//! desktop hands the pipe to the reader as soon as the write begins.
+//! The previous content comes back even when the paste keys failed, and a
+//! restore that fails is only logged: the text was pasted all the same.
 //!
 //! Where the compositor offers Wayland data-control (KDE Plasma, wlroots), the
 //! clipboard goes through that instead, see [`crate::data_control`], and the
@@ -35,7 +43,6 @@
 //! X11 sessions have no RemoteDesktop portal and need none: there the app owns
 //! the clipboard and presses the keys through XTEST itself, see [`crate::x11`].
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -51,7 +58,7 @@ use ashpd::zbus;
 use async_io::Timer;
 
 use crate::i18n::{n_, tr, tr_with};
-use futures_util::{AsyncReadExt, FutureExt, Stream, StreamExt, future, pin_mut};
+use futures_util::{AsyncReadExt, AsyncWriteExt, FutureExt, Stream, StreamExt, future, pin_mut};
 
 const KEYSYM_CONTROL_L: i32 = 0xffe3;
 const KEYSYM_SHIFT_L: i32 = 0xffe1;
@@ -81,6 +88,10 @@ const RESTORE_WAIT: Duration = Duration::from_millis(500);
 const RESTORE_QUIET: Duration = Duration::from_millis(150);
 /// Longest wait for the desktop to fetch copied text.
 const COPY_WAIT: Duration = Duration::from_secs(1);
+/// Longest time one clipboard type may take to be written to the desktop,
+/// once it asked for it, as the X11 path gives a requestor. A reader that
+/// takes longer is taken to hang, so a restore cannot keep the paste waiting.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The clipboard content before a paste, one entry per MIME type.
 type Snapshot = Vec<(String, Vec<u8>)>;
@@ -257,9 +268,21 @@ impl From<ashpd::Error> for InsertError {
     }
 }
 
+/// Inserts and copies text, one at a time: every call waits until the one
+/// before it has finished, its clipboard restore included.
+///
+/// Through the portal this keeps two sessions from running at once. Each
+/// start uses up the restore token and writes a new one, so a second session
+/// would show the desktop's dialog again, or delete the token when it is
+/// dismissed. The clipboard signals cannot be told apart by session either,
+/// so each session would answer the other's transfers. On every path it
+/// keeps a copy from landing in the middle of a paste, where the paste's
+/// restore would overwrite it. None of the calls calls another while it
+/// holds the turn.
 pub struct TextInserter {
     connection: zbus::Connection,
     token_file: PathBuf,
+    turn: futures_util::lock::Mutex<()>,
 }
 
 impl TextInserter {
@@ -267,6 +290,7 @@ impl TextInserter {
         Self {
             connection,
             token_file,
+            turn: futures_util::lock::Mutex::new(()),
         }
     }
 
@@ -281,6 +305,7 @@ impl TextInserter {
         if crate::x11::is_session() {
             return Ok(());
         }
+        let _turn = self.turn.lock().await;
         let (_, _, session) = self.open().await?;
         let _ = session.close().await;
         Ok(())
@@ -315,6 +340,9 @@ impl TextInserter {
         input: KeyInput,
         still_wanted: impl AsyncFnOnce() -> bool,
     ) -> Result<Paste, InsertError> {
+        // Taken before the owner reports are subscribed, so that they do not
+        // collect the previous session's.
+        let _turn = self.turn.lock().await;
         if crate::x11::is_session() {
             return insert_x11(text, preserve_clipboard, keys, still_wanted).await;
         }
@@ -370,6 +398,7 @@ impl TextInserter {
     /// the session stays open until the desktop has fetched the text, which it
     /// keeps after the session closes.
     pub async fn copy(&self, text: &str) -> Result<(), InsertError> {
+        let _turn = self.turn.lock().await;
         if crate::x11::is_session() {
             let text = text.to_owned();
             // A copy is meant to stay, also in clipboard histories.
@@ -444,8 +473,7 @@ impl TextInserter {
                 None => {}
             }
         }
-        let pasted = pressed?;
-        restored.map(|()| pasted)
+        outcome(pressed, restored)
     }
 
     async fn open(
@@ -479,11 +507,25 @@ impl TextInserter {
         if let Some(token) = token.as_deref() {
             options = options.set_restore_token(token.trim());
         }
-        remote.select_devices(session, options).await?.response()?;
-        let selected = remote
-            .start(session, None, StartOptions::default())
-            .await?
-            .response()?;
+        let selected = async {
+            remote.select_devices(session, options).await?.response()?;
+            remote
+                .start(session, None, StartOptions::default())
+                .await?
+                .response()
+        }
+        .await;
+        let selected = match selected {
+            Ok(selected) => selected,
+            // The user turned the dialog down, or the desktop refused the
+            // token: it is spent or no longer good, and keeping it would count
+            // as approved. A broken connection leaves it alone.
+            Err(error @ ashpd::Error::Response(_)) => {
+                let _ = std::fs::remove_file(&self.token_file);
+                return Err(error.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let refusal = if !selected.devices().contains(DeviceType::KEYBOARD) {
             Some(n_(
                 "TypeWhisper may not type. Allow remote interaction in the desktop's dialog.",
@@ -570,8 +612,21 @@ async fn insert_x11(
         // Not readable in full, or not asked for: the dictated text stays.
         None => Ok(()),
     };
-    let pasted = pasted?;
-    restored.map(|()| pasted)
+    outcome(pasted, restored)
+}
+
+/// The result of a paste and its clipboard restore: the paste decides. A
+/// failed restore is only logged, because the text arrived all the same and
+/// pasting it again would insert it twice. The dictation then stays on the
+/// clipboard.
+fn outcome(
+    pasted: Result<Paste, InsertError>,
+    restored: Result<(), InsertError>,
+) -> Result<Paste, InsertError> {
+    if let Err(error) = &restored {
+        eprintln!("typewhisper: the previous clipboard could not be restored: {error}");
+    }
+    pasted
 }
 
 /// Reads the types the clipboard offers in [`read_order`], but not the images
@@ -721,10 +776,13 @@ async fn paste(
     let restoring = std::cell::Cell::new(false);
     let restored = Restored::default();
     let serve = async {
-        // Portals send session signals only to the session's owner, and this
-        // connection has no other remote desktop session open.
+        // Portals send session signals only to the session's owner, and the
+        // inserter's turn keeps any other session of this connection closed.
         while let Some((_, mime, serial)) = transfers.next().await {
-            let data = if restoring.get() {
+            // Decided when the request comes, as the restore may begin while
+            // the text is still being written.
+            let for_restore = restoring.get();
+            let data = if for_restore {
                 saved
                     .into_iter()
                     .flatten()
@@ -733,14 +791,20 @@ async fn paste(
             } else {
                 Some(bytes)
             };
-            let written = match (data, clipboard.selection_write(session, serial).await) {
-                (Some(data), Ok(fd)) => std::fs::File::from(std::os::fd::OwnedFd::from(fd))
-                    .write_all(data)
-                    .is_ok(),
+            let _writing = restored.writing();
+            let written = match data {
+                Some(data) if restored.may_start() => {
+                    match clipboard.selection_write(session, serial).await {
+                        Ok(fd) => write_selection(fd, data, WRITE_TIMEOUT).await,
+                        Err(_) => false,
+                    }
+                }
+                // Declined without a pipe, so that the reader gets an error
+                // and no part of the data.
                 _ => false,
             };
             if written {
-                if restoring.get() {
+                if for_restore {
                     restored.served(mime);
                 } else {
                     delivered.set(true);
@@ -755,18 +819,27 @@ async fn paste(
         // Asked while the transfers are served, so the desktop gets the text
         // meanwhile; a withheld paste then restores like any other.
         let pasted = if still_wanted().await {
-            press(remote, session, keys).await?;
-            Timer::after(PASTE_GRACE).await;
-            Paste::Sent
+            match press(remote, session, keys).await {
+                Ok(()) => {
+                    Timer::after(PASTE_GRACE).await;
+                    Ok(Paste::Sent)
+                }
+                Err(error) => Err(error),
+            }
         } else {
-            Paste::Withheld
+            Ok(Paste::Withheld)
         };
+        // The previous content comes back even when the keys failed. When
+        // the user stopped the session, that fails too and is logged.
+        let mut restored_saved = Ok(());
         if let Some(saved) = saved
             && !taken_by_another_app(owners)
         {
-            restore(clipboard, session, saved, &restoring, &restored).await?;
+            restored_saved = restore(clipboard, session, saved, &restoring, &restored).await;
         }
-        Ok::<Paste, InsertError>(pasted)
+        // A text still being written counts once it is through.
+        restored.settle().await;
+        outcome(pasted, restored_saved)
     };
     pin_mut!(serve, press);
     let pasted = match future::select(press, serve).await {
@@ -803,12 +876,12 @@ async fn offer(
     let served = Restored::default();
     let serve = async {
         while let Some((_, mime, serial)) = transfers.next().await {
-            let written = match clipboard.selection_write(session, serial).await {
-                Ok(fd) => std::fs::File::from(std::os::fd::OwnedFd::from(fd))
-                    .write_all(bytes)
-                    .is_ok(),
-                Err(_) => false,
-            };
+            let _writing = served.writing();
+            let written = served.may_start()
+                && match clipboard.selection_write(session, serial).await {
+                    Ok(fd) => write_selection(fd, bytes, WRITE_TIMEOUT).await,
+                    Err(_) => false,
+                };
             if written {
                 served.served(mime);
             }
@@ -817,12 +890,7 @@ async fn offer(
                 .await;
         }
     };
-    let wait = async {
-        let started = std::time::Instant::now();
-        while !served.done(MIME_TYPES.len()) && started.elapsed() < COPY_WAIT {
-            Timer::after(Duration::from_millis(20)).await;
-        }
-    };
+    let wait = served.wait(MIME_TYPES.len(), COPY_WAIT);
     pin_mut!(serve, wait);
     future::select(wait, serve).await;
     // Without a fetch, the text cannot be on the clipboard.
@@ -840,8 +908,7 @@ async fn press(
     session: &Session<RemoteDesktop>,
     keys: &[(Key, KeyState)],
 ) -> Result<(), InsertError> {
-    Timer::after(KEY_GAP * 2).await;
-    for &(key, state) in keys {
+    let send = async |key: Key, state: KeyState| -> Result<(), InsertError> {
         match key {
             Key::Keysym(keysym) => {
                 remote
@@ -864,9 +931,37 @@ async fn press(
                     .await?
             }
         }
+        Ok(())
+    };
+    Timer::after(KEY_GAP * 2).await;
+    for (sent, &(key, state)) in keys.iter().enumerate() {
+        if let Err(error) = send(key, state).await {
+            // Ctrl or Shift that went down must come up again, or they stay
+            // held for the user once the paste gave up midway.
+            for (key, state) in still_down(&keys[..sent]) {
+                let _ = send(key, state).await;
+            }
+            return Err(error);
+        }
         Timer::after(KEY_GAP).await;
     }
     Ok(())
+}
+
+/// The releases for the keys of `sent` that went down and not up again, last
+/// pressed first.
+fn still_down(sent: &[(Key, KeyState)]) -> Vec<(Key, KeyState)> {
+    let mut down: Vec<Key> = Vec::new();
+    for &(key, state) in sent {
+        match state {
+            KeyState::Pressed => down.push(key),
+            _ => down.retain(|k| *k != key),
+        }
+    }
+    down.into_iter()
+        .rev()
+        .map(|key| (key, KeyState::Released))
+        .collect()
 }
 
 /// The modifiers go down first and come up last, in reverse order.
@@ -921,18 +1016,55 @@ async fn restore(
             SetSelectionOptions::default().set_mime_types(&mimes),
         )
         .await?;
-    let started = std::time::Instant::now();
-    while !restored.done(mimes.len()) && started.elapsed() < RESTORE_WAIT {
-        Timer::after(Duration::from_millis(20)).await;
-    }
+    restored.wait(mimes.len(), RESTORE_WAIT).await;
     Ok(())
 }
 
-/// Which restored types the desktop has fetched, and when it last fetched one.
+/// Writes `data` into the pipe the desktop handed out for a clipboard type,
+/// without blocking the main loop on a desktop that reads slowly. False when
+/// the reader went away or `limit` passed first; the pipe then closes, which
+/// the desktop sees as an end of the data. A reader that keeps reading is
+/// then left with the part written so far: the desktop handed it the pipe
+/// when the write began, and a failed `SelectionWriteDone` does not take
+/// that back. Hence a write starts only with the full `limit` ahead of it,
+/// see [`Restored::may_start`].
+async fn write_selection(
+    fd: impl Into<std::os::fd::OwnedFd>,
+    data: &[u8],
+    limit: Duration,
+) -> bool {
+    // The desktop keeps only the reading end, so the writing end is ours to
+    // make non-blocking.
+    let Ok(mut writer) = async_io::Async::new(std::fs::File::from(fd.into())) else {
+        return false;
+    };
+    let write = writer.write_all(data);
+    pin_mut!(write);
+    matches!(
+        future::select(write, Timer::after(limit)).await,
+        future::Either::Left((Ok(()), _))
+    )
+}
+
+/// Which offered types the desktop has fetched, when it last fetched one,
+/// and how many it is still being written.
 #[derive(Default)]
 struct Restored {
     types: std::cell::RefCell<std::collections::HashSet<String>>,
     last: std::cell::Cell<Option<std::time::Instant>>,
+    writing: std::cell::Cell<usize>,
+    /// Until when a running [`Self::wait`] lets writes start: each one then
+    /// has its full [`WRITE_TIMEOUT`] before the wait gives up.
+    last_start: std::cell::Cell<Option<std::time::Instant>>,
+}
+
+/// One write in progress, until dropped.
+struct Writing<'a>(&'a std::cell::Cell<usize>);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 impl Restored {
@@ -941,20 +1073,85 @@ impl Restored {
         self.last.set(Some(std::time::Instant::now()));
     }
 
-    /// Every type was fetched, or some were and no further request followed.
-    /// GNOME's clipboard manager may fetch only one of them.
+    /// Counts a write as running until the returned value is dropped.
+    fn writing(&self) -> Writing<'_> {
+        self.writing.set(self.writing.get() + 1);
+        Writing(&self.writing)
+    }
+
+    /// Whether a write may start now: it gets its full [`WRITE_TIMEOUT`]
+    /// and must end before a running [`Self::wait`] gives up. A write that
+    /// started is never shortened, as the reader would keep a cut-short
+    /// copy; a request the wait has no time left for is declined instead.
+    fn may_start(&self) -> bool {
+        self.last_start
+            .get()
+            .is_none_or(|last_start| std::time::Instant::now() <= last_start)
+    }
+
+    /// No write is running, and every type was fetched, or some were and no
+    /// further request followed. GNOME's clipboard manager may fetch only
+    /// one of them.
     fn done(&self, offered: usize) -> bool {
-        self.types.borrow().len() >= offered
-            || self
-                .last
-                .get()
-                .is_some_and(|last| last.elapsed() >= RESTORE_QUIET)
+        self.writing.get() == 0
+            && (self.types.borrow().len() >= offered
+                || self
+                    .last
+                    .get()
+                    .is_some_and(|last| last.elapsed() >= RESTORE_QUIET))
+    }
+
+    /// Waits until [`Self::done`], for `wait` at most, or longer while a
+    /// write is running: a large type is not cut short. Each write ends by
+    /// itself within [`WRITE_TIMEOUT`], and as none starts after `wait`,
+    /// all of them end within `wait` plus that, so stalled types do not add
+    /// up.
+    async fn wait(&self, offered: usize, wait: Duration) {
+        let started = std::time::Instant::now();
+        let deadline = started + wait + WRITE_TIMEOUT;
+        self.last_start.set(Some(started + wait));
+        // The write ends at the deadline; the margin lets it report so.
+        while !self.done(offered)
+            && std::time::Instant::now() < deadline + Duration::from_millis(250)
+            && (started.elapsed() < wait || self.writing.get() > 0)
+        {
+            Timer::after(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Waits until no write is running, for [`WRITE_TIMEOUT`] at most.
+    async fn settle(&self) {
+        let deadline = std::time::Instant::now() + WRITE_TIMEOUT;
+        while self.writing.get() > 0 && std::time::Instant::now() < deadline {
+            Timer::after(Duration::from_millis(20)).await;
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_paste_lets_go_of_the_keys_that_went_down() {
+        use Key::Keysym;
+        use KeyState::{Pressed, Released};
+        let keys = key_events(PasteKeys::ControlShiftV, KeyInput::Keysyms);
+        let (control, shift) = (Keysym(KEYSYM_CONTROL_L), Keysym(KEYSYM_SHIFT_L));
+        // Failed on v: Shift and Ctrl are still down.
+        assert_eq!(
+            still_down(&keys[..2]),
+            vec![(shift, Released), (control, Released)]
+        );
+        // Failed on the release of Shift: only Ctrl is left.
+        assert_eq!(still_down(&keys[..5]), vec![(control, Released)]);
+        assert_eq!(still_down(&keys[..0]), vec![]);
+        assert_eq!(still_down(&keys), vec![]);
+        assert!(
+            keys.iter()
+                .all(|&(_, state)| state == Pressed || state == Released)
+        );
+    }
 
     #[test]
     fn terminals_get_shift_inside_control() {
@@ -1118,5 +1315,98 @@ mod tests {
                 (Keycode(29), Released),
             ]
         );
+    }
+
+    #[test]
+    fn the_paste_decides_and_a_failed_restore_is_not_a_failed_paste() {
+        let failed = || Err(InsertError::Clipboard("gone".into()));
+        assert!(matches!(
+            outcome(Ok(Paste::Sent), failed()),
+            Ok(Paste::Sent)
+        ));
+        assert!(matches!(
+            outcome(Ok(Paste::Withheld), failed()),
+            Ok(Paste::Withheld)
+        ));
+        assert!(matches!(
+            outcome(Err(InsertError::NotDelivered), Ok(())),
+            Err(InsertError::NotDelivered)
+        ));
+        assert!(matches!(
+            outcome(Err(InsertError::NotDelivered), failed()),
+            Err(InsertError::NotDelivered)
+        ));
+    }
+
+    #[test]
+    fn writes_a_large_type_in_full_to_a_reader() {
+        use std::io::Read;
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let data: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        let drain = std::thread::spawn(move || {
+            let mut read = Vec::new();
+            reader.read_to_end(&mut read).unwrap();
+            read
+        });
+        let written = async_io::block_on(write_selection(writer, &data, WRITE_TIMEOUT));
+        assert!(written);
+        assert_eq!(drain.join().unwrap(), data);
+    }
+
+    #[test]
+    fn gives_up_on_a_reader_that_does_not_read_without_blocking() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let data = vec![0u8; 1024 * 1024];
+        let started = std::time::Instant::now();
+        let written =
+            async_io::block_on(write_selection(writer, &data, Duration::from_millis(200)));
+        assert!(!written);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(reader);
+    }
+
+    #[test]
+    fn a_reader_that_went_away_fails_the_write() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let written = async_io::block_on(write_selection(writer, b"text", WRITE_TIMEOUT));
+        assert!(!written);
+    }
+
+    #[test]
+    fn a_running_write_keeps_the_restore_waiting() {
+        let restored = Restored::default();
+        restored.served("text/plain".into());
+        std::thread::sleep(RESTORE_QUIET);
+        assert!(restored.done(2));
+        let writing = restored.writing();
+        assert!(!restored.done(2));
+        // The wait goes past its own time while the write runs, and ends
+        // once the write did.
+        let wait = Duration::from_millis(100);
+        let started = std::time::Instant::now();
+        async_io::block_on(future::join(restored.wait(2, wait), async move {
+            Timer::after(Duration::from_millis(400)).await;
+            drop(writing);
+        }));
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(400), "{waited:?}");
+        assert!(waited < WRITE_TIMEOUT, "{waited:?}");
+        assert!(restored.done(2));
+    }
+
+    #[test]
+    fn a_write_starts_only_with_its_full_time_before_the_wait_ends() {
+        let restored = Restored::default();
+        assert!(restored.may_start());
+        // While the wait runs its own time, a write still has all of
+        // WRITE_TIMEOUT before the wait gives up.
+        let wait = Duration::from_millis(300);
+        async_io::block_on(future::join(restored.wait(1, wait), async {
+            Timer::after(Duration::from_millis(50)).await;
+            assert!(restored.may_start());
+        }));
+        // Past it, a request is declined rather than written in part.
+        assert!(!restored.may_start());
     }
 }
