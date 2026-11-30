@@ -416,28 +416,35 @@ fn fit(volume: &[u32], channels: usize) -> Vec<u32> {
     }
 }
 
-/// Reads the journal. A broken one is set aside for a look at what was
-/// lowered, as the next save would replace it.
+/// Reads the journal. A broken one, or one that cannot be read, is set
+/// aside as `ducking.json.broken-<time>` for a look at what was lowered, as
+/// the next save would replace it.
 pub fn load_journal(path: &Path) -> Vec<Entry> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
+    let problem = match std::fs::read(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) => error.to_string(),
+        Ok(bytes) => {
+            let parsed = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .and_then(|value| value.as_array()?.iter().map(entry).collect());
+            match parsed {
+                Some(entries) => return entries,
+                None => "it is broken".to_owned(),
+            }
+        }
     };
-    let parsed = serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|value| {
-            value
-                .as_array()
-                .map(|items| items.iter().map(entry).collect())
-        })
-        .and_then(|entries: Vec<Option<Entry>>| entries.into_iter().collect::<Option<Vec<_>>>());
-    parsed.unwrap_or_else(|| {
-        eprintln!(
-            "typewhisper: the ducking journal {} is broken",
+    match crate::files::set_aside(path, "broken") {
+        Ok(aside) => eprintln!(
+            "typewhisper: the ducking journal {} could not be used ({problem}); it was moved to {}",
+            path.display(),
+            aside.display()
+        ),
+        Err(error) => eprintln!(
+            "typewhisper: the ducking journal {} could not be used ({problem}) nor moved aside ({error})",
             path.display()
-        );
-        let _ = std::fs::rename(path, path.with_extension("json.corrupt"));
-        Vec::new()
-    })
+        ),
+    }
+    Vec::new()
 }
 
 fn entry(value: &Value) -> Option<Entry> {
@@ -1811,9 +1818,28 @@ mod tests {
         assert!(!path.exists());
         assert_eq!(load_journal(&path), []);
 
+        let asides = |dir: &Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with("ducking.json.broken-"))
+                .collect();
+            names.sort();
+            names
+        };
         std::fs::write(&path, "[{\"key\": 3}]").unwrap();
         assert_eq!(load_journal(&path), []);
-        assert!(path.with_extension("json.corrupt").exists());
+        assert!(!path.exists());
+        assert_eq!(asides(&dir).len(), 1);
+        // A second broken one does not replace the first copy.
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert_eq!(load_journal(&path), []);
+        assert_eq!(asides(&dir).len(), 2);
+        // Nor does a folder in its place stop the start.
+        std::fs::create_dir(&path).unwrap();
+        assert_eq!(load_journal(&path), []);
+        assert_eq!(asides(&dir).len(), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

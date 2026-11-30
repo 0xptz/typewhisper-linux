@@ -159,12 +159,7 @@ impl AutostartFile {
     /// The file to write: the target of a link, so that the link stays, or
     /// the path itself when it is no link or its target is gone.
     fn written_path(&self) -> PathBuf {
-        match std::fs::symlink_metadata(&self.path) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone())
-            }
-            _ => self.path.clone(),
-        }
+        crate::files::link_target(&self.path)
     }
 
     /// Points the app's own file at `program`, the running program, when the
