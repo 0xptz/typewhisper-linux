@@ -213,6 +213,16 @@ It runs on distributions with GTK 4.18 and a glibc at least as new as Ubuntu
 pointing at itself, which the portals need, unless another installation already
 has that file.
 
+Launch at Login follows the AppImage too. AppImageUpdate writes a new version
+next to the old file, and Gear Lever moves the file when it integrates it, so
+each start points the login entry at the running AppImage when the entry
+started another AppImage or a program that is gone. Starting an older
+AppImage once therefore takes the entry back. An entry that started a
+distribution's package or a development build that is still there stays as
+it is. Until the next start, a removed AppImage is skipped at login. Gear
+Lever's updates and `appimageupdatetool -O` replace the file in place and
+keep the path.
+
 Flatpak:
 
 ```sh

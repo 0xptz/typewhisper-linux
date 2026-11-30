@@ -50,6 +50,7 @@ fn main() -> gtk::glib::ExitCode {
         restart::collect_previous_children();
     }
     tw_platform::i18n::init();
+    app::follow_autostart();
     let application = adw::Application::builder().application_id(APP_ID).build();
     application.add_main_option(
         tw_platform::autostart::BACKGROUND_OPTION.trim_start_matches('-'),
