@@ -216,6 +216,22 @@ distributions whose glibc is at least as new as Ubuntu 26.04's (2.43). Ubuntu
 pointing at itself, which the portals need, unless another installation already
 has that file.
 
+Launch at Login follows the AppImage too. AppImageUpdate writes a new version
+next to the old file, and Gear Lever moves the file when it integrates it, so
+each start points the login entry at the running AppImage when the entry
+started another AppImage or a program that is gone. Starting an older
+AppImage once therefore takes the entry back. An entry that started a
+distribution's package or a development build that is still there stays as
+it is. Until the next start, a removed AppImage fails to start at login, and
+the switch reads off. Gear Lever's updates and `appimageupdatetool -O` replace
+the file in place and keep the path. The entry has no `TryExec`: the KDE
+portal keeps the keys of a file it rewrites, so the Flatpak's entry would
+inherit it and stop starting once the AppImage was gone. A login entry that
+is a link, as GNU Stow makes, stays a link; the file it points at changes.
+When that file cannot be written, as with home-manager's links into the Nix
+store, turning Launch at Login on replaces the link with a file, and starts
+leave such a link alone.
+
 Flatpak:
 
 ```sh

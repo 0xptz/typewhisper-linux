@@ -8,6 +8,8 @@ mod installer;
 mod microphone;
 mod preroll;
 
+pub(crate) use general::follow_autostart;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
