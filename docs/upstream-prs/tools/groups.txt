@@ -1,0 +1,11 @@
+01-dbus-proxy|0f7a869|0f7a869|(bug) Connect to D-Bus through xdg-dbus-proxy older than 0.1.6
+02-x11-paste-hotkeys|941d2ac|267af75 941d2ac|(feature) Paste and take hotkeys in X11 sessions
+03-x11-keymap|efab035|efab035|(bug) Follow keymap changes and the real lock modifiers in X11 hotkey grabs
+04-x11-clipboard|c447499|7ee6d45 bdcf57a ec9033a 55975e8 c447499|(feature) Keep large clipboard content on X11 and hand it to the clipboard manager on quit
+05-signals|8d278e6|9e2f459|(bug) Quit cleanly on SIGTERM, SIGINT and SIGHUP
+06-x11-record-hotkeys|08af67a|059d106 14f5aa1 694e132 08af67a|(feature) Record hotkeys in X11 sessions
+07-appimage|2e4cac1|ba59019 2e4cac1|(chore) Build an AppImage with all four plugins
+08-autostart|af5006a|b3dca4f 170095c af5006a|(bug) Keep Launch at Login on the running AppImage
+09-broken-files|b52ae09|1417b8e b52ae09|(bug) Keep every broken ducking journal and log a broken hotkeys file
+10-settings|381b5eb|e16a3b2 381b5eb|(bug) Never write over a settings file the app could not read
+11-docs|d1c834b||(chore) Record how the X11 and AppImage work was decided

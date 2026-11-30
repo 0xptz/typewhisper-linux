@@ -1,0 +1,1 @@
+(chore) Record how the X11 and AppImage work was decided

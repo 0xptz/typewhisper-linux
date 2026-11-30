@@ -1,0 +1,82 @@
+(feature) Keep large clipboard content on X11 and hand it to the clipboard manager on quit
+
+A screenshot or any other content above about 256 KiB reaches the
+clipboard through INCR (ICCCM 2.7.2), and the snapshot gave up on the
+whole clipboard as soon as one type came that way: a copied image was
+lost after a dictation with "Preserve clipboard content". The app's own
+server refused such content in turn and had no MULTIPLE, which clipboard
+managers such as csd-clipboard use for everything.
+
+The server now sends content above 256 KiB in pieces, answers MULTIPLE
+and lists SAVE_TARGETS; the snapshot reads INCR, with a fresh poll(2)
+based wait instead of 5 ms sleeps. GTK 3 offers one image as 16 targets
+it encodes on demand (BMP three times uncompressed, TIFF, eight ICO
+aliases, WebP), which would exhaust the 32 MB budget and the time, so
+the snapshot reads text first, then image/png, and skips those copies
+once the PNG is read. A type that is refused, too large or unfinished is
+left out as a whole, as the Mac app and gnome-settings-daemon's
+clipboard manager do; only an unreadable type list or nothing readable
+restores nothing. The data-control and portal snapshots use the same
+filter (not yet run on GNOME and KDE). The snapshot of the app's own
+offer needs no round trip any more.
+
+PIXMAP, BITMAP, DRAWABLE, COLORMAP and TARGET_SIZES are no longer kept:
+the first four are IDs of the old owner's resources.
+
+tools/desktop-probes/x11_clipboard.py shows the owner and each target's
+size and transfer, and holds an image as GTK 3 apps do.
+
+
+With "Preserve clipboard content" on, the dictation is on the clipboard
+only to be pasted, and the data-control path already marks it with
+x-kde-passwordManagerHint=secret (wl-clipboard-rs sensitive), as the Mac
+app marks it concealed. On X11 the app offered it unmarked, so Klipper,
+CopyQ (which reads the hint on X11 too) and GPaste kept every dictation
+in their history. The X11 offer now carries the same hint; text copied
+from the app stays unmarked, and a restore puts back the user's content
+exactly as it was.
+
+
+On X11 the clipboard's content lives in the app that owns it. Whatever
+the app held when it quit, a copied transcription or the user's content
+put back after a paste, was gone. GTK and Qt apps avoid that by asking
+the clipboard manager to take it over (SAVE_TARGETS, freedesktop
+clipboard manager specification); csd-clipboard on Cinnamon and MATE's
+settings daemon then fetch every target through MULTIPLE and own the
+clipboard.
+
+x11::hand_off sends that request from a private connection while the
+clipboard thread serves the manager, and waits up to 3 s; the window
+that asked stays until the answer, because csd drops the content when
+it goes away first. The app's shutdown runs it beside its other
+cleanup. A dictation that is on the clipboard only for a paste with
+"Preserve clipboard content" is not handed on: it is not meant to
+stay, and the clipboard ends up empty, as the setting's restore had not
+run yet.
+
+The X11 tests now hand the clipboard of before back too, so the user's
+content outlives a test run. Checked against a fake manager and the
+session's csd-clipboard.
+
+
+GLib's Unix signal source installs its handler with sigaction, which
+replaced the SIG_IGN that nohup leaves for SIGHUP: the AppImage started
+under nohup quit when its terminal closed. A signal ignored at start now
+gets no handler.
+
+The data-control and portal snapshots dropped the images GTK encodes
+from a PNG whenever a PNG was offered, so a PNG that failed or did not
+fit left no image at all. They now read in the same order as X11 and
+skip those encodings only once the PNG was read, then put the types
+back in the owner's order.
+
+
+An owner may answer a conversion with a property it never writes. The
+read then got type None, format 0 and no bytes and kept that as an
+item: an unwritten image/png made the snapshot skip the BMP or JPEG
+copy that held the image, restore put back an empty format-0 item that
+the X server rejects with BadValue, and a clipboard of only such an
+answer still counted as read. Such an answer is now a refusal. An INCR
+piece that is gone again, or of a format other than 8, 16 or 32, fails
+the transfer instead of being read as its empty last piece, which
+would have cut the content short.

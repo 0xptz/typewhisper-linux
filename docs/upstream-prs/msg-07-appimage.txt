@@ -1,0 +1,17 @@
+(chore) Build an AppImage with all four plugins
+
+tools/appimage/build-appimage.sh builds the app and the Parakeet, Whisper,
+Groq and OpenAI-compatible plugins in an Ubuntu 26.04 container and packs
+them with linuxdeploy and its GTK plugin. Whisper comes in two builds, as in
+the Flatpak add-on, so the AppImage runs on CPUs other than the build
+machine's. The AppRun hook points the app at the bundled plugins and writes
+the .desktop file the portals need.
+
+In an AppImage the program runs from a mount that is gone once it exits,
+so tw_platform::executable() gives the AppImage file for restarts and
+Launch at Login.
+
+
+CI runs shellcheck over every .sh file. The hook has no shebang, as AppRun
+sources it, so shellcheck stopped with SC2148; a shell directive names bash,
+and the lone backslash gets the same note as in install-dev.sh.

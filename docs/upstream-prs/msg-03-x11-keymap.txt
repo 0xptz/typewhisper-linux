@@ -1,0 +1,20 @@
+(bug) Follow keymap changes and the real lock modifiers in X11 hotkey grabs
+
+The hotkey connection calls XkbUseExtension, and Xorg then sends it no
+core MappingNotify for setxkbmap and none for xmodmap unless it selects
+XkbMapNotify. So the grabs stayed on the old keycodes until the app bound
+again. The connection now selects XkbNewKeyboardNotify and XkbMapNotify
+(MapNotify in select_all, as x11rb leaves it out of affectWhich
+otherwise). It merges a burst of these events and then re-resolves every
+shortcut. A shortcut whose key moved is grabbed on the new key before
+the old one is let go.
+
+Num Lock and Scroll Lock now come from the modifier map instead of an
+assumed Mod2, and so do Alt and Super (falling back to Mod1 and Mod4).
+A binding whose Alt or Super shares a lock key's bit gets no key, with a
+logged reason. Mod2 stays ignored while no key sets it, because the
+server keeps a Num Lock taken before an xmodmap move locked on Mod2.
+
+The current keys go to the app as Signal::Changed, and
+Grabs::bindings() returns them, so the Hotkeys page and list() no longer
+show the keys from bind time.

@@ -1,0 +1,42 @@
+(feature) Paste and take hotkeys in X11 sessions
+
+Cinnamon, MATE and XFCE have neither the RemoteDesktop nor the
+GlobalShortcuts portal, so Grant Access failed with "No such interface
+org.freedesktop.portal.RemoteDesktop" and no hotkey could be set.
+
+In an X11 session the app now does without them (tw_platform::x11, x11rb):
+it owns the CLIPBOARD selection and answers its requests from a thread of
+its own, presses Ctrl+V or Ctrl+Shift+V through XTEST, and puts the
+previous clipboard content back afterwards. ShortcutSession grabs the
+suggested keys on the root window, Ctrl+Alt+D for hybrid and Esc while a
+dictation runs, with XKB's detectable auto-repeat so push-to-talk ends on
+the release. X11 asks for no approval, and its keys cannot be configured.
+
+cargo-sources.json and the crate licenses include x11rb.
+
+
+X11:
+- Esc reaches the session that grabbed it while another hotkey is held:
+  X then sends every key to the holding session, which hands Esc on.
+- Only the focused app's clipboard requests count as the paste, so a
+  clipboard manager that fetches every new content no longer hides a paste
+  that did not arrive.
+- A SelectionClear from before the app took the clipboard again no longer
+  empties the new offer, and a restore puts the old content back only while
+  the dictated text is still on offer, checked under the lock.
+- Keys pressed through XTEST go up again after an error, so no Ctrl or Shift
+  stays held.
+- A Latin letter that the layout lacks (Cyrillic, Greek) is typed with the
+  key in its US place, and a trigger without a key is logged.
+- A broken or failed clipboard connection is replaced on next use; closing
+  a hotkey session waits for the ungrab.
+- An X display that is Xwayland's, with a Wayland socket at wayland-0 or
+  XDG_SESSION_TYPE=wayland, is no X11 session.
+
+AppImage:
+- An $APPIMAGE inherited from another AppImage no longer counts; the
+  program has to run from $APPDIR.
+- The AppRun hook cannot stop the start under errexit, writes the .desktop
+  file only when it changed, and adds TryExec, so the entry goes away with
+  the AppImage.
+- linuxdeploy and its GTK plugin are pinned by version and sha256.

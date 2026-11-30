@@ -1,0 +1,13 @@
+(bug) Quit cleanly on SIGTERM, SIGINT and SIGHUP
+
+GApplication installs no signal handlers (GLib issue 1800), so `kill`,
+Ctrl+C in a terminal or a session that ends with SIGTERM killed the app
+without its shutdown: volumes stayed ducked, players paused, the KWin
+script loaded, KGlobalAccel registered, and on X11 the clipboard went
+with the app instead of to the clipboard manager. Each of these signals
+now calls application.quit() from the main loop through glib-unix,
+which holds GLib's Unix signal source since glib 0.22. SIGKILL, which
+`flatpak kill` sends, still cannot be caught.
+
+Checked on Cinnamon: kill -TERM ends the Flatpak with status 0 instead
+of 143. Cargo sources and crate licenses are regenerated for glib-unix.

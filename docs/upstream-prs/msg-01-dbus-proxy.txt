@@ -1,0 +1,18 @@
+(bug) Connect to D-Bus through xdg-dbus-proxy older than 0.1.6
+
+zbus 6 sends the whole D-Bus handshake at once and dropped its
+xdg-dbus-proxy workarounds. xdg-dbus-proxy 0.1.5, which Ubuntu 24.04 and
+Linux Mint 22 ship to Flatpak, reads what follows BEGIN as a message when it
+arrives before the proxy answered AUTH and NEGOTIATE_UNIX_FD, and drops the
+connection: the app showed "No connection to the desktop" and had no tray
+icon.
+
+tw_platform::bus connects over a socket of its own that holds back BEGIN
+until the bus answered the commands before it; zbus still does the
+handshake, Hello included. The portal connection, the tray, the
+accessibility bus and the keyring use it. The keyring asks the Secret
+portal for its key over that connection too, as oo7 would otherwise use
+ashpd's own session connection.
+
+The indicator overlay checks for a Wayland display before it asks
+gtk-layer-shell, which logged a CRITICAL on X11.

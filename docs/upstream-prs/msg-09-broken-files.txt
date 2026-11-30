@@ -1,0 +1,27 @@
+(bug) Keep every broken ducking journal and log a broken hotkeys file
+
+A broken settings file or ducking journal needs to be moved out of the
+way without replacing an earlier copy, so files gains set_aside, which
+picks <name>.<tag>-<yyyymmddThhmmssZ> with a -1, -2 counter when taken.
+The date comes from the civil_date helper that recovery.rs had, moved
+here so there is one copy.
+
+write_private renamed a synced temporary file into place but never
+synced the folder, so after a power loss the rename itself could be
+lost (fsync(2)). It now syncs the folder afterwards, best effort, as
+GLib's durable file writes do: the file is in place either way.
+
+Autostart's link following moves here as link_target, so settings can
+write through a link the same way.
+
+
+load_journal treated any read error other than a missing file as no
+journal, and renamed a broken one to the fixed ducking.json.corrupt,
+so a second broken journal replaced the first copy. Read errors and
+broken content now both set the file aside as ducking.json.broken-<time>
+and say so, and bytes that are not UTF-8 count as broken.
+
+hotkeys.json and hotkeys-x11.json are a cache the next bind rewrites,
+so a broken one still starts afresh, but it is now logged instead of
+silently ignored, and only a missing file falls back to the first
+version's shortcut-bound flag.

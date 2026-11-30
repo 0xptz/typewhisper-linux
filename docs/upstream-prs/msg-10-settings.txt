@@ -1,0 +1,37 @@
+(bug) Never write over a settings file the app could not read
+
+Any read or parse error gave an empty map, and the next change wrote
+that over settings.json, so a stray comma from a hand edit cost every
+setting: engine, language, the X11 hotkeys, microphones and the server
+profiles of the plugins.
+
+Now only a missing or empty file means the defaults. A file that is not
+a JSON object is moved aside as settings.json.broken-<time> and the app
+starts on the defaults. A file that cannot be read, or a broken one that
+cannot be moved, is left alone: saves return an error until it can be
+read again, and then the changes made meanwhile are laid over it. The
+window tells the user with a toast that stays until it is closed, added
+when the window is first shown, so a start in the background does not
+hide it. A second start only peeks at the file for the language, so it
+never moves it, and without a config folder nothing is written into the
+working directory any more. Saves follow a link, so a dotfiles link
+stays.
+
+
+While settings.json could not be read, every key that was set counted as
+changed, including the undo that General and Recovery make after a save
+fails. Once the file was readable again, the next save laid those undos,
+which only hold the stand-in defaults, over the file and erased the
+user's language and recovery retention. Settings now remember each key's
+value from before its first change and drop a key that goes back to it,
+and both pickers undo through Settings::undo, in memory only.
+
+The stand-in default retention of 30 days also deleted recovery
+recordings the user had chosen to keep for 180 days or forever. While
+the file was set aside or cannot be read and no retention was picked
+since, recordings are now kept as with Never.
+
+A broken settings.json that is a link, as into a dotfiles folder, was
+moved aside as the link itself, and the next save left a regular file in
+its place. Now the target is copied aside next to the link and emptied
+through it, so the link stays.

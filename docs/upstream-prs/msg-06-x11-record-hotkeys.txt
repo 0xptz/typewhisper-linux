@@ -1,0 +1,89 @@
+(feature) Record hotkeys in X11 sessions
+
+X11 desktops have no settings for the app's global shortcuts, so only
+Hybrid had a key (Ctrl+Alt+D) and push-to-talk, toggle, cancel, copy last
+and paste last could never get one. A key another app held left no way
+to pick another, and the notice pointed at desktop settings that do not
+exist.
+
+The Hotkeys page now records the keys there, as on macOS: each hotkey can
+have several keys, a click on a key records one in its place, a key used
+by another hotkey moves to the new one with a toast, and a key another
+app grabbed is refused by a test grab before it is kept. Keys taken later
+show "Taken by another app" with "Try Again", and the notice says so when
+no dictation key is left. The rules follow GNOME Settings and the Windows
+app: Esc cancels, Backspace removes, typing keys need Ctrl, Alt or Super,
+and the paste keys the app presses itself as well as keys the X server
+or window manager keep are refused. The recorder inhibits the desktop's
+shortcuts while it listens, so window manager keys and the app's own
+hotkeys reach it.
+
+The keys are configuration, not state, so they live in settings.json as
+x11HotkeyTriggers (lists of XDG triggers); they are Linux only and not
+synced. tw_platform::keys holds the key table and the pure rules, the X11
+grabs take any number of owned triggers per shortcut and report each key
+they could not take, BadAccess apart from other errors. An X11 session
+binds at the first start, as there is no consent dialog, and no longer
+says it waits for one.
+
+
+The recorder refused the digit keys of Czech, Slovak and Lithuanian
+layouts, whose number row types Latin-2 or Baltic letters: only a Latin-1
+base keysym took its Shift-level digit. GNOME Settings applies that rule
+to every keysym, and so does normalize now.
+
+Ctrl+Alt+V and other Ctrl combinations on V could be recorded. With Alt
+or Super still held from such a hotkey, the app's own XTEST Ctrl+V is
+that hotkey: the grab swallowed the paste and reported another press, so
+Paste Last pasted again and again. Every combination of V with Ctrl is
+reserved now.
+
+A keymap change left the problem of a key without a grab stale, and sent
+nothing when only a problem changed, so the Hotkeys page kept "Taken by
+another app" for a key that left the layout, or "Not in this keyboard
+layout" for one another app now holds.
+
+After recording, a bind that failed for a reason other than a taken key
+still claimed the key was taken; it now shows the bind's error. The bind
+back to the old keys waits for a running bind or a status-menu dictation
+like the first one, instead of being skipped while the session kept the
+new keys.
+
+
+Recording lets one key have different modifiers on different hotkeys. An
+auto-repeated press of a held key carries the modifiers held at that
+moment, so holding F9 for push-to-talk and pressing Shift read as Shift+F9
+and started a toggle; its release went to push-to-talk, and the toggle
+stayed marked as held and swallowed its next real press. The listener now
+keeps the hotkey a key went down for and treats later presses of that key
+as repeats. A hotkey with several keys goes up with the last of them, not
+the first.
+
+The recorder's grab test could answer after Cancel or Remove Shortcut
+closed the dialog and still set the key the user had cancelled.
+
+Without the session-bus connection the bind does nothing, so a recorded
+key silently changed back; the Hotkeys page records keys only once the
+app is connected.
+
+The clipboard hand-off test failed about one run in six: its fake manager
+dropped its connection right after sending its answer with events unread,
+and the reset lost the answer. It waits for the server now.
+
+
+X11 sessions and the portal shared hotkeys.json. An X11 login stored
+every action, so the next Wayland login bound all of them and showed
+the desktop's dialog unasked; a list cut down in that dialog limited
+what X11 grabbed. X11 now keeps hotkeys-x11.json and always binds
+every action.
+
+While a held hotkey's passive grab is active, X sends every key to the
+app, so KWin's or the GNOME extension's Esc never fired. X11 sessions
+now always take Esc through the app's own grab, which also gives GNOME
+on Xorg, Flashback and Budgie a working Esc, and Advanced names an app
+that holds Esc instead of pointing at keyboard settings.
+
+Selection times are compared with wrapping arithmetic, as they wrap
+after about 49.7 days. The docs no longer claim the AppImage runs on
+Mint 22 (its glibc is older than Ubuntu 26.04's), and stale names,
+test counts and TryExec steps in the X11 record are corrected.

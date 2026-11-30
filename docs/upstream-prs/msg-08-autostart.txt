@@ -1,0 +1,52 @@
+(bug) Keep Launch at Login on the running AppImage
+
+AppImage file names carry the version, AppImageUpdate writes a new
+version next to the old file and Gear Lever moves the file when it
+integrates it, so the autostart entry written once kept starting an old
+or a missing program while the switch still showed on.
+
+Every start outside Flatpak now points the app's own autostart file at
+the running program when the program it names is gone, or when both are
+AppImages. Another program that is still there, such as a distribution
+package, keeps the entry, and the Background portal's file (X-Flatpak
+and its kin) is never touched. Only Exec and TryExec change, so an entry
+the desktop turned off stays off. The repair runs in main(), because a
+second instance only activates the first and never reaches startup.
+
+New entries carry X-TypeWhisper-Autostart=true and TryExec, so desktops
+and systemd's autostart generator skip a missing program quietly. The
+switch reads off while the entry points at a missing program. A path
+that is not UTF-8 or has a line break is refused instead of written
+lossily, and an AppImage moved while it ran gives an error instead of
+the path in its mount, which would be gone after exit.
+
+
+xdg-desktop-portal-kde rewrites an existing autostart file through
+KDesktopFile and keeps every key it does not set, so a Flatpak turning
+Launch at Login on after a host AppImage inherited TryExec=<AppImage>.
+Once the AppImage was deleted the desktop skipped the Flatpak's entry,
+while its switch still read on and nothing ever fixed the portal's file.
+The entry no longer carries TryExec; a missing program reads off and the
+next start repairs it, and follow still drops a TryExec it finds.
+
+write_private used one fixed temporary name, so two starts running the
+repair at once could unlink each other's temporary and rename an empty
+file into place. Each write now has its own name from the pid and a
+counter.
+
+follow and enable write to the target of a symlinked entry, so a dotfiles
+or Stow link stays a link. starts() checks the executable bit as follow
+does, and a failing executable() is logged instead of dropped.
+
+
+Writing through a link to the autostart file kept GNU Stow links, but a
+link into a folder the user cannot write, such as a home-manager entry in
+the Nix store, made turning Launch at Login on fail. enable() now falls
+back to replacing the link by the file on PermissionDenied or
+ReadOnlyFilesystem; follow() leaves such a link alone, since replacing a
+link home-manager owns would stop its next activation.
+
+follow() read the file and wrote it back later, so a second start could
+bring back a file the running app had just removed. enable(), disable()
+and follow() now hold a flock on the autostart folder for their
+read-modify-write.
