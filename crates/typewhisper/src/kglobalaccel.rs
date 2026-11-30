@@ -15,6 +15,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gtk::gio;
 use gtk::glib::{self, VariantTy, prelude::ToVariant};
@@ -140,7 +141,10 @@ impl KGlobalAccel {
         let repeats = Rc::new(RefCell::new(RepeatFilter::default()));
         let filter = Rc::clone(&repeats);
         let on_escape: Rc<dyn Fn(bool)> = Rc::new(move |down| {
-            let first = filter.borrow_mut().filter(ACTION, down) == Some(ShortcutEvent::Pressed);
+            // KGlobalAccel sends no repeats, and the filter starts afresh
+            // with every grab, so the time the signal came is enough.
+            let first = filter.borrow_mut().filter(ACTION, down, 0, Instant::now())
+                == Some(ShortcutEvent::Pressed);
             if first {
                 pressed();
             }
