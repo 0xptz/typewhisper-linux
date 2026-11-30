@@ -261,8 +261,11 @@ fn us_letter_keycode(keysym: u32) -> Option<u8> {
     })
 }
 
-/// Presses the paste keys in the focused window through XTEST.
-pub fn press_paste(keys: PasteKeys) -> Result<(), String> {
+/// Presses the paste keys in the focused window through XTEST. Returns
+/// [`served`] as it stood right before V went down: a fetch counted until
+/// then cannot have been the paste, such as an app in front that reads the
+/// new clipboard content as soon as the owner changes.
+pub fn press_paste(keys: PasteKeys) -> Result<u64, String> {
     let (connection, root) = connect()?;
     connection
         .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
@@ -282,9 +285,13 @@ pub fn press_paste(keys: PasteKeys) -> Result<(), String> {
     // The gap goes before every event but the first: after the last, the
     // round trip below follows.
     let first = std::cell::Cell::new(true);
+    let before_v = std::cell::Cell::new(0);
     let fake = |kind: u8, keycode: u8| -> Result<(), String> {
         if !first.replace(false) {
             std::thread::sleep(KEY_GAP);
+        }
+        if kind == xproto::KEY_PRESS_EVENT && keycode == v {
+            before_v.set(served());
         }
         connection
             .xtest_fake_input(kind, keycode, CURRENT_TIME, root, 0, 0, 0)
@@ -312,7 +319,7 @@ pub fn press_paste(keys: PasteKeys) -> Result<(), String> {
         .map_err(failed)?
         .reply()
         .map_err(failed)?;
-    Ok(())
+    Ok(before_v.get())
 }
 
 // The clipboard
@@ -1010,10 +1017,10 @@ pub fn served() -> u64 {
 
 /// Counts only the requests of the app that has the focus now, for a paste
 /// into it: a clipboard manager that fetches every new content would
-/// otherwise count as the paste. Returns [`served`] as it stands.
-pub fn watch_focus() -> u64 {
+/// otherwise count as the paste.
+pub fn watch_focus() {
     let Ok(server) = server() else {
-        return 0;
+        return;
     };
     let focus = server
         .connection
@@ -1025,7 +1032,6 @@ pub fn watch_focus() -> u64 {
         .filter(|&focus| focus > 1)
         .map_or(0, |focus| client(&server.connection, focus));
     server.focus_client.store(focus, Ordering::Release);
-    server.served.load(Ordering::Acquire)
 }
 
 /// Puts `saved` back on the clipboard, or empties it when it held nothing,
