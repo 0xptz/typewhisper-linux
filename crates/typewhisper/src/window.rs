@@ -12,6 +12,7 @@ use tw_platform::i18n::{n_, tr, tr_with};
 use crate::APP_ID;
 
 pub const HOME: &str = "home";
+pub const GENERAL: &str = "general";
 pub const DICTATION: &str = "dictation";
 pub const RECOVERY: &str = "recovery";
 pub const HOTKEYS: &str = "hotkeys";
@@ -23,7 +24,7 @@ pub const ADVANCED: &str = "advanced";
 const SECTIONS: &[&[(&str, &str, &str)]] = &[
     &[(HOME, n_("Home"), "user-home-symbolic")],
     &[
-        ("general", n_("General"), "applications-system-symbolic"),
+        (GENERAL, n_("General"), "applications-system-symbolic"),
         (
             "appearance",
             n_("Appearance"),
@@ -385,6 +386,23 @@ impl SettingsWindow {
     pub fn toast(&self, text: &str) {
         self.toasts
             .add_toast(adw::Toast::builder().title(text).use_markup(false).build());
+    }
+
+    /// A toast whose text wraps to more lines, for a notice that must be
+    /// read in full, such as where to change a setting. It stays 10 seconds.
+    pub fn toast_long(&self, text: &str) {
+        let title = gtk::Label::builder()
+            .label(text)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .css_classes(["heading"])
+            .build();
+        self.toasts.add_toast(
+            adw::Toast::builder()
+                .custom_title(&title)
+                .timeout(10)
+                .build(),
+        );
     }
 
     /// A toast with a button that runs the action `action`, such as

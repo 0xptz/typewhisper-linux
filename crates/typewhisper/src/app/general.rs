@@ -1,0 +1,366 @@
+//! General: the app language, which applies after a restart as on macOS,
+//! and Launch at Login.
+//!
+//! Outside Flatpak, Launch at Login writes the XDG autostart file and the
+//! switch shows whether it is there. A Flatpak asks the Background portal,
+//! and the switch shows what the portal last confirmed, as the sandbox
+//! cannot see the file. Either way the app then starts at login without its
+//! window, see `reveal_without_status_menu`.
+
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::glib;
+use serde_json::Value;
+use tw_platform::autostart::{self, AutostartFile, BACKGROUND_OPTION, BackgroundError};
+use tw_platform::i18n::{self, n_, tr, tr_with};
+use tw_platform::settings;
+
+use super::App;
+use crate::pages::general::LanguageNote;
+use crate::{APP_ID, restart, window};
+
+/// Why the app asks to start at login, which the desktop's dialog shows.
+const REASON: &str =
+    n_("TypeWhisper starts when you log in, so the dictation hotkeys work right away.");
+/// The Flatpak's command, which the portal runs with `flatpak run`.
+const FLATPAK_COMMAND: &str = "typewhisper";
+
+pub(super) fn start(app: &Rc<App>) {
+    let page = &app.ui.general;
+    let saved = app
+        .settings
+        .borrow()
+        .string(settings::PREFERRED_APP_LANGUAGE);
+    page.show_language(saved.as_deref());
+    show_language_note(app);
+    page.language.connect_selected_notify(glib::clone!(
+        #[weak]
+        app,
+        move |_| {
+            if !app.ui.general.showing() {
+                choose_language(&app);
+            }
+        }
+    ));
+    show_launch_at_login(app);
+    page.launch_at_login.connect_active_notify(glib::clone!(
+        #[weak]
+        app,
+        move |row| {
+            if !app.ui.general.showing() {
+                change_launch_at_login(&app, row.is_active());
+            }
+        }
+    ));
+}
+
+/// Shows the state anew when General opens, as the desktop's settings may
+/// have changed the autostart file meanwhile.
+pub(super) fn refresh(app: &App) {
+    show_launch_at_login(app);
+}
+
+/// What follows the pick of an app language, once saving it was tried.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterPick {
+    Nothing,
+    /// As on macOS, the app offers to restart for the new language.
+    AskToRestart,
+    /// The language could not be saved, so the picker goes back to the
+    /// saved one: a restart would not apply it.
+    GoBack,
+}
+
+fn after_pick(saved: bool, picked: Option<&str>, at_start: Option<&str>) -> AfterPick {
+    if !saved {
+        AfterPick::GoBack
+    } else if picked != at_start {
+        AfterPick::AskToRestart
+    } else {
+        AfterPick::Nothing
+    }
+}
+
+/// Saves the language and, as on macOS, offers to restart for it.
+fn choose_language(app: &Rc<App>) {
+    let code = app.ui.general.language();
+    let before = app
+        .settings
+        .borrow()
+        .string(settings::PREFERRED_APP_LANGUAGE);
+    let stored = |code: Option<&str>| code.map_or(Value::Null, Value::from);
+    let saved = app
+        .settings
+        .borrow_mut()
+        .set_values(vec![(settings::PREFERRED_APP_LANGUAGE, stored(code))]);
+    if let Err(error) = &saved {
+        app.toast(&tr_with(
+            "The setting could not be saved: {error}",
+            &[("error", &error.to_string())],
+        ));
+    }
+    match after_pick(saved.is_ok(), code, i18n::app_language_at_start()) {
+        AfterPick::Nothing => {
+            show_language_note(app);
+        }
+        AfterPick::AskToRestart => {
+            show_language_note(app);
+            ask_to_restart(app);
+        }
+        AfterPick::GoBack => {
+            // The settings keep the new value in memory; a later save of
+            // another setting would write it.
+            let _ = app.settings.borrow_mut().set_values(vec![(
+                settings::PREFERRED_APP_LANGUAGE,
+                stored(before.as_deref()),
+            )]);
+            // The picker keeps the pick while it reports it.
+            glib::idle_add_local_once(glib::clone!(
+                #[weak]
+                app,
+                move || {
+                    app.ui.general.show_language(before.as_deref());
+                    show_language_note(&app);
+                }
+            ));
+        }
+    }
+}
+
+/// Notes on the row that the picked language waits for a restart, or that
+/// the system cannot show the language the app started with.
+fn show_language_note(app: &App) -> LanguageNote {
+    let picked = app.ui.general.language();
+    let note = if picked != i18n::app_language_at_start() {
+        LanguageNote::Restart
+    } else if i18n::app_language_unavailable() {
+        LanguageNote::Unavailable
+    } else {
+        LanguageNote::None
+    };
+    app.ui.general.show_language_note(note);
+    note
+}
+
+fn ask_to_restart(app: &Rc<App>) {
+    let dialog = adw::AlertDialog::new(
+        Some(&tr("Restart Required")),
+        Some(&tr(
+            "The language change will take effect after restarting TypeWhisper.",
+        )),
+    );
+    dialog.add_responses(&[("later", &tr("Later")), ("restart", &tr("Restart Now"))]);
+    dialog.set_response_appearance("restart", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("restart"));
+    dialog.set_close_response("later");
+    dialog.connect_response(
+        Some("restart"),
+        glib::clone!(
+            #[weak]
+            app,
+            move |_, _| restart(&app)
+        ),
+    );
+    dialog.present(Some(&app.ui.window.window));
+}
+
+/// Quits, and starts again on General.
+fn restart(app: &App) {
+    if let Err(error) = restart::request(window::GENERAL) {
+        app.toast(&tr_with(
+            "TypeWhisper could not restart: {error}",
+            &[("error", &error.to_string())],
+        ));
+        return;
+    }
+    if let Some(application) = app.ui.window.window.application() {
+        application.quit();
+    }
+}
+
+fn show_launch_at_login(app: &App) {
+    let enabled = if autostart::sandboxed() {
+        app.settings
+            .borrow()
+            .bool(settings::LAUNCH_AT_LOGIN_USER_CHOICE, false)
+    } else {
+        AutostartFile::new(APP_ID).is_ok_and(|file| file.enabled())
+    };
+    app.ui.general.show_launch_at_login(enabled);
+}
+
+fn change_launch_at_login(app: &Rc<App>, enable: bool) {
+    if autostart::sandboxed() {
+        glib::spawn_future_local(ask_portal(Rc::clone(app), enable));
+        return;
+    }
+    let changed = AutostartFile::new(APP_ID).and_then(|file| {
+        if enable {
+            file.enable(&tw_platform::executable()?)
+        } else {
+            file.disable()
+        }
+    });
+    if let Err(error) = changed {
+        app.toast(&tr_with(
+            "Launch at Login could not be changed: {error}",
+            &[("error", &error.to_string())],
+        ));
+    }
+    // The switch keeps the user's change while it reports it, so the state
+    // shows once that is done.
+    glib::idle_add_local_once(glib::clone!(
+        #[weak]
+        app,
+        move || show_launch_at_login(&app)
+    ));
+}
+
+/// What the user hears about a change of Launch at Login that the
+/// Background portal did not make.
+#[derive(Debug, PartialEq, Eq)]
+enum PortalNotice {
+    /// TypeWhisper was to start at login, and does not.
+    NotStarted,
+    /// TypeWhisper was no longer to start at login, and still does.
+    StillStarts,
+    Failed(String),
+}
+
+/// Whether TypeWhisper starts at login after the portal answered a request
+/// to turn it on or off, and what to tell the user. `confirmed` is the state
+/// the portal confirmed last. A declined or failed request leaves the
+/// autostart file on the host as it was, so that state stays.
+fn portal_outcome(
+    confirmed: bool,
+    requested: bool,
+    answer: Result<bool, BackgroundError>,
+) -> (bool, Option<PortalNotice>) {
+    let (enabled, error) = match answer {
+        Ok(enabled) => (enabled, None),
+        Err(BackgroundError::Declined) => (confirmed, None),
+        Err(BackgroundError::Failed(error)) => (confirmed, Some(error)),
+    };
+    let notice = match error {
+        Some(error) => Some(PortalNotice::Failed(error)),
+        None if enabled == requested => None,
+        None if requested => Some(PortalNotice::NotStarted),
+        None => Some(PortalNotice::StillStarts),
+    };
+    (enabled, notice)
+}
+
+/// Asks the Background portal for the Flatpak, and remembers what it
+/// confirms. The switch waits for it.
+async fn ask_portal(app: Rc<App>, enable: bool) {
+    let row = app.ui.general.launch_at_login.clone();
+    row.set_sensitive(false);
+    let connection = app.state.borrow().connection.clone();
+    let connection = match connection {
+        Some(connection) => Ok(connection),
+        None => tw_platform::portal::connection(APP_ID).await,
+    };
+    let answer = match connection {
+        Ok(connection) => {
+            autostart::request_from_portal(
+                &connection,
+                enable,
+                &[FLATPAK_COMMAND, BACKGROUND_OPTION],
+                &tr(REASON),
+            )
+            .await
+        }
+        Err(error) => Err(BackgroundError::Failed(error.to_string())),
+    };
+    row.set_sensitive(true);
+    let confirmed = app
+        .settings
+        .borrow()
+        .bool(settings::LAUNCH_AT_LOGIN_USER_CHOICE, false);
+    let answered = answer.is_ok();
+    let (enabled, notice) = portal_outcome(confirmed, enable, answer);
+    match notice {
+        None => {}
+        Some(PortalNotice::NotStarted) => app.toast_long(&tr(
+            "The desktop did not allow TypeWhisper to start at login.",
+        )),
+        Some(PortalNotice::StillStarts) => app.toast_long(&tr(
+            "The desktop did not allow the change, so TypeWhisper still starts at login. Remove it in the desktop's autostart or background app settings.",
+        )),
+        Some(PortalNotice::Failed(error)) => app.toast_long(&tr_with(
+            "Launch at Login could not be changed: {error}",
+            &[("error", &error)],
+        )),
+    }
+    if answered {
+        let saved = app
+            .settings
+            .borrow_mut()
+            .set_bool(settings::LAUNCH_AT_LOGIN_USER_CHOICE, enabled);
+        if let Err(error) = saved {
+            app.toast(&tr_with(
+                "The setting could not be saved: {error}",
+                &[("error", &error.to_string())],
+            ));
+        }
+    }
+    show_launch_at_login(&app);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offers_a_restart_only_for_a_saved_new_language() {
+        assert_eq!(after_pick(true, Some("de"), None), AfterPick::AskToRestart);
+        assert_eq!(after_pick(true, None, Some("de")), AfterPick::AskToRestart);
+        assert_eq!(after_pick(true, Some("de"), Some("de")), AfterPick::Nothing);
+        // Not saved: a restart would start in the old language.
+        assert_eq!(after_pick(false, Some("de"), None), AfterPick::GoBack);
+        assert_eq!(after_pick(false, Some("de"), Some("de")), AfterPick::GoBack);
+    }
+
+    #[test]
+    fn keeps_the_confirmed_state_when_the_portal_declines() {
+        // Turning it off while the desktop denies the background: the
+        // autostart file stays, and so does the switch.
+        assert_eq!(
+            portal_outcome(true, false, Err(BackgroundError::Declined)),
+            (true, Some(PortalNotice::StillStarts))
+        );
+        assert_eq!(
+            portal_outcome(false, true, Err(BackgroundError::Declined)),
+            (false, Some(PortalNotice::NotStarted))
+        );
+    }
+
+    #[test]
+    fn keeps_the_confirmed_state_when_the_portal_fails() {
+        let failed = || Err(BackgroundError::Failed("no portal".to_owned()));
+        assert_eq!(
+            portal_outcome(true, false, failed()),
+            (true, Some(PortalNotice::Failed("no portal".to_owned())))
+        );
+        assert_eq!(
+            portal_outcome(false, true, failed()),
+            (false, Some(PortalNotice::Failed("no portal".to_owned())))
+        );
+    }
+
+    #[test]
+    fn takes_what_the_portal_confirms() {
+        assert_eq!(portal_outcome(false, true, Ok(true)), (true, None));
+        assert_eq!(portal_outcome(true, false, Ok(false)), (false, None));
+        // Allowed in the background, but the autostart was not written.
+        assert_eq!(
+            portal_outcome(false, true, Ok(false)),
+            (false, Some(PortalNotice::NotStarted))
+        );
+        assert_eq!(
+            portal_outcome(true, false, Ok(true)),
+            (true, Some(PortalNotice::StillStarts))
+        );
+    }
+}
