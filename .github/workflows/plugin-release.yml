@@ -55,6 +55,8 @@ jobs:
           PLUGIN: ${{ inputs.plugin }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          # Without pipefail, tee's status would hide a failing plugin_release.py.
+          set -o pipefail
           if [ "$GITHUB_EVENT_NAME" = push ]; then
             # The tag must name the version in the plugin's manifest.json.
             python3 tools/catalog/plugin_release.py info --tag "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
@@ -249,6 +251,8 @@ jobs:
           python3 tools/catalog/plugin_release.py feed "$SLUG" zips "$RUNNER_TEMP/plugins-v1.json" "$@"
       - name: Publish the release
         run: |
+          # A failing ls-remote must not read as "no such tag".
+          set -o pipefail
           # The commit of an existing tag. An annotated tag lists it as <tag>^{},
           # which ls-remote only shows when asked for by name.
           tagged=$(git ls-remote --tags origin "$TAG" "$TAG^{}" | awk -v ref="refs/tags/$TAG" '
