@@ -243,8 +243,11 @@ pub struct ShellBridge {
     connection: gio::DBusConnection,
     _registration: gio::RegistrationId,
     focused: Rc<RefCell<Focus>>,
-    /// KWin's unique bus name once the script runs; other senders are ignored.
+    /// The unique bus name of the KWin that runs now; other senders of
+    /// `WindowActivated` are ignored.
     kwin: Rc<RefCell<Option<String>>>,
+    /// The reports taken from KWin so far.
+    kwin_reports: Rc<Cell<u64>>,
     /// The status menu in the extension's format, for `GetMenu`.
     menu: Rc<RefCell<String>>,
     menu_item: Rc<RefCell<Option<MenuItemHandler>>>,
@@ -262,6 +265,8 @@ impl ShellBridge {
         let interface = node.lookup_interface(INTERFACE).expect("interface in XML");
         let focused = Rc::new(RefCell::new(None::<(String, FocusedApp)>));
         let kwin = Rc::new(RefCell::new(None::<String>));
+        let kwin_reports = Rc::new(Cell::new(0u64));
+        let counted = Rc::clone(&kwin_reports);
         let menu = Rc::new(RefCell::new(String::new()));
         let menu_item = Rc::new(RefCell::new(None::<MenuItemHandler>));
         let extension = Rc::new(RefCell::new(Extension::default()));
@@ -347,6 +352,9 @@ impl ShellBridge {
                 if let (Some(report), Some(sender)) =
                     (focus_report(method, &params, caller), sender)
                 {
+                    if caller == Caller::Kwin {
+                        counted.set(counted.get() + 1);
+                    }
                     *target.borrow_mut() = Some((sender.to_owned(), report));
                 }
                 invocation.return_value(None);
@@ -357,6 +365,7 @@ impl ShellBridge {
             _registration: registration,
             focused,
             kwin,
+            kwin_reports,
             menu,
             menu_item,
             extension,
@@ -461,21 +470,18 @@ impl ShellBridge {
         );
     }
 
-    /// Accepts `WindowActivated` from this unique bus name, KWin's.
-    pub fn accept_kwin_reports(&self, sender: String) {
-        *self.kwin.borrow_mut() = Some(sender);
-        // A KWin that quits or is replaced takes the script along, so its last
-        // report stops counting, and a new KWin is another sender.
-        let kwin = Rc::clone(&self.kwin);
-        gio::bus_watch_name_on_connection(
-            &self.connection,
-            crate::kwin_script::KWIN,
-            gio::BusNameWatcherFlags::NONE,
-            |_, _, _| {},
-            move |_, _| {
-                kwin.borrow_mut().take();
-            },
-        );
+    /// Accepts `WindowActivated` from this unique bus name, KWin's, or from
+    /// no one. The app sets it from its watch of `org.kde.KWin`: a KWin that
+    /// quits or is replaced takes the script along, so its last report stops
+    /// counting, and a new KWin is another sender.
+    pub fn set_kwin(&self, owner: Option<String>) {
+        *self.kwin.borrow_mut() = owner;
+    }
+
+    /// Counts the reports taken from KWin, so that the app sees its script
+    /// start.
+    pub fn kwin_reports(&self) -> u64 {
+        self.kwin_reports.get()
     }
 
     /// `state` is `idle`, `recording`, `processing`, `inserting`, `copied`,

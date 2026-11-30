@@ -58,8 +58,9 @@ ignored, so the AppImage keeps running under `nohup` after its terminal closes;
 
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell
-extension reports it on GNOME, and on KDE Plasma the app loads a small KWin script
-while it runs. The Flatpak may not talk to KWin, so on KDE it recognizes only
+extension reports it on GNOME, and on KDE Plasma 6 the app loads a small KWin
+script while it runs, and loads it again when KWin restarts or starts after the
+app. The Flatpak may not talk to KWin, so on KDE it recognizes only
 terminals that show up in AT-SPI. The app takes these reports, and the entries
 chosen from the extension's menu, only from the extension and from KWin; any
 other program on the session bus is refused.
