@@ -8,8 +8,8 @@
 //! as `transcription.partial` notifications.
 
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
-use std::net::{TcpStream, ToSocketAddrs};
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -22,20 +22,38 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 use tw_openai_compatible::server_url::{self, withholds_api_key};
 use tw_openai_compatible::{Profile, endpoint};
+use tw_plugin_protocol::DEFAULT_TRANSCRIPTION_BASE;
 
 use crate::batch::{self, Options, Transcript};
 use crate::failure::{self, Failure};
 
 pub const SOURCE_RATE: u32 = 16_000;
 pub const TARGET_RATE: u32 = 24_000;
-// The steps together stay below the host's limit of 30 seconds plus the length
-// of the audio, so the plugin reports a slow server before the host stops it.
+/// How long opening a session may take in all: looking up the server's name,
+/// connecting, the TLS and WebSocket handshakes, and the server's
+/// acknowledgement of the session settings. A healthy server needs well
+/// under two seconds.
+const OPEN_TIME: Duration = Duration::from_secs(12);
+/// The longest a connection attempt to one of the server's addresses may
+/// take, within [`OPEN_TIME`].
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the server has to accept the session settings.
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the server has, besides the length of the audio, to send the
 /// final transcript after the commit.
 const FINAL_TIME: Duration = Duration::from_secs(10);
+/// The longest a write to an open session may make no progress. A session
+/// given up on does not wait for it: dropping the session shuts the
+/// connection down, which ends a blocked write at once, however slowly it
+/// was getting on and however much audio is still queued. It stays in the
+/// budget below as a margin.
+const WRITE_STALL: Duration = Duration::from_secs(5);
+// The host gives `transcription.begin`, which opens the session, the audio and
+// `transcription.end`, which waits for the final transcript, its base time
+// plus the length of the audio together. Staying below it, the plugin reports
+// a slow server itself before the host stops it.
+const _: () = assert!(
+    OPEN_TIME.as_secs() + FINAL_TIME.as_secs() + WRITE_STALL.as_secs()
+        < DEFAULT_TRANSCRIPTION_BASE.as_secs()
+);
 /// How often the session thread looks for new audio while it waits for events.
 const POLL: Duration = Duration::from_millis(20);
 /// Windows refuses larger messages.
@@ -43,7 +61,53 @@ const MAX_MESSAGE: usize = 1 << 20;
 /// 200 ms of source audio per `input_audio_buffer.append`, as on Windows.
 const CHUNK_SAMPLES: usize = SOURCE_RATE as usize / 5;
 
-type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+type Socket = WebSocket<MaybeTlsStream<Deadlined>>;
+
+/// The connection under the WebSocket. With a deadline, every read and write
+/// waits only for the time left until it, so a server that sends its
+/// handshake a byte at a time cannot stretch the opening; a socket timeout
+/// alone would start again with each read.
+#[derive(Debug)]
+struct Deadlined {
+    stream: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl Deadlined {
+    /// The time left, or a timeout error once there is none.
+    fn left(&self) -> io::Result<Option<Duration>> {
+        let Some(deadline) = self.deadline else {
+            return Ok(None);
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(Some(left))
+    }
+}
+
+impl Read for Deadlined {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(left) = self.left()? {
+            self.stream.set_read_timeout(Some(left))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for Deadlined {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(left) = self.left()? {
+            self.stream.set_write_timeout(Some(left))?;
+        }
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
 
 enum Command {
     Audio(Vec<f32>),
@@ -55,6 +119,10 @@ pub struct Session {
     commands: mpsc::Sender<Command>,
     result: mpsc::Receiver<Result<String, Failure>>,
     thread: Option<JoinHandle<()>>,
+    /// The session's connection, to shut it down from here. A send then
+    /// fails at once, so the session thread ends without sending the audio
+    /// still queued for it.
+    connection: TcpStream,
     /// Whisper-family sessions take one language and report none back.
     language: Option<String>,
 }
@@ -77,7 +145,9 @@ impl Session {
         }
         let url = endpoint::realtime_url(profile)?;
         let withheld = withholds_api_key(&url, key);
-        let mut socket = connect(&url, key).map_err(|f| f.explain_withheld_key(withheld))?;
+        let deadline = Instant::now() + OPEN_TIME;
+        let mut socket =
+            connect(&url, key, deadline).map_err(|f| f.explain_withheld_key(withheld))?;
         let live = profile.uses_live_protocol();
         let hints = if live {
             live_languages(options)
@@ -90,6 +160,16 @@ impl Session {
         send(&mut socket, update.to_string())?;
         let mut collector = Collector::default();
         wait_until_ready(&mut socket, &mut collector)?;
+        // The session thread reads with its own timeout.
+        let Some(stream) = connection(&mut socket) else {
+            return Err(interrupted());
+        };
+        stream.deadline = None;
+        stream
+            .stream
+            .set_write_timeout(Some(WRITE_STALL))
+            .map_err(failure::network)?;
+        let connection = stream.stream.try_clone().map_err(failure::network)?;
 
         let (commands, command_rx) = mpsc::channel();
         let (result_tx, result) = mpsc::channel();
@@ -104,6 +184,7 @@ impl Session {
             commands,
             result,
             thread: Some(thread),
+            connection,
             language: if live { None } else { hints.into_iter().next() },
         })
     }
@@ -141,10 +222,14 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Closing the channel ends the thread at its next poll.
+        // Closing the channel ends the thread at its next poll. Queued
+        // audio would still be sent first, which on a slow uplink takes
+        // minutes, so the connection is shut down too: every send fails
+        // from now on, also one that is under way.
         let (closed, _) = mpsc::channel();
         self.commands = closed;
         if let Some(thread) = self.thread.take() {
+            let _ = self.connection.shutdown(Shutdown::Both);
             let _ = thread.join();
         }
     }
@@ -154,36 +239,20 @@ fn interrupted() -> Failure {
     Failure::Realtime("Live transcription was interrupted or returned an invalid response.")
 }
 
-/// Opens the WebSocket with a connect timeout, the key under the key rule and
+/// Opens the WebSocket by `deadline`, with the key under the key rule and
 /// TLS from the same roots as the HTTP requests.
-fn connect(url: &str, key: Option<&str>) -> Result<Socket, Failure> {
+fn connect(url: &str, key: Option<&str>, deadline: Instant) -> Result<Socket, Failure> {
     let parts = server_url::parse(url).map_err(|_| Failure::NotConfigured(failure::INVALID_URL))?;
     let port = parts
         .port
         .unwrap_or(if parts.scheme == "wss" { 443 } else { 80 });
-    let addresses: Vec<_> = (parts.host, port)
-        .to_socket_addrs()
-        .map_err(failure::network)?
-        .collect();
-    let mut last_error = None;
-    let mut stream = None;
-    for address in addresses {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
-            Ok(connected) => {
-                stream = Some(connected);
-                break;
-            }
-            Err(e) => last_error = Some(e),
-        }
-    }
-    let stream = stream.ok_or_else(|| {
-        failure::network(last_error.map_or_else(|| "no address".to_owned(), |e| e.to_string()))
-    })?;
-    stream
-        .set_read_timeout(Some(READY_TIMEOUT))
-        .and_then(|()| stream.set_write_timeout(Some(READY_TIMEOUT)))
-        .and_then(|()| stream.set_nodelay(true))
-        .map_err(failure::network)?;
+    let addresses = resolve(parts.host, port, deadline)?;
+    let stream = connect_any(&addresses, deadline)?;
+    stream.set_nodelay(true).map_err(failure::network)?;
+    let stream = Deadlined {
+        stream,
+        deadline: Some(deadline),
+    };
 
     let mut request = url
         .into_client_request()
@@ -201,6 +270,57 @@ fn connect(url: &str, key: Option<&str>) -> Result<Socket, Failure> {
         Ok((socket, _)) => Ok(socket),
         Err(tungstenite::HandshakeError::Failure(error)) => Err(from_socket_error(error)),
         Err(tungstenite::HandshakeError::Interrupted(_)) => Err(failure::timeout()),
+    }
+}
+
+/// The time left until `deadline`, or a timeout once there is none.
+fn time_left(deadline: Instant) -> Result<Duration, Failure> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(failure::timeout());
+    }
+    Ok(left)
+}
+
+/// Looks up the server's addresses by `deadline`. The system's lookup has no
+/// timeout of its own, so it runs on a thread of its own, which may finish
+/// after the plugin has given up on it.
+fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, Failure> {
+    let left = time_left(deadline)?;
+    let host = host.to_owned();
+    let (found, result) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("realtime-lookup".into())
+        .spawn(move || {
+            let addresses = (host.as_str(), port)
+                .to_socket_addrs()
+                .map(Iterator::collect::<Vec<_>>);
+            let _ = found.send(addresses);
+        })
+        .map_err(failure::network)?;
+    match result.recv_timeout(left) {
+        Ok(addresses) => addresses.map_err(failure::network),
+        Err(RecvTimeoutError::Timeout) => Err(failure::timeout()),
+        Err(RecvTimeoutError::Disconnected) => Err(failure::network("the name lookup failed")),
+    }
+}
+
+/// Connects to the first of `addresses` that answers by `deadline`.
+fn connect_any(addresses: &[SocketAddr], deadline: Instant) -> Result<TcpStream, Failure> {
+    let mut last_error = None;
+    for address in addresses {
+        let left = time_left(deadline)?;
+        match TcpStream::connect_timeout(address, left.min(CONNECT_TIMEOUT)) {
+            Ok(connected) => return Ok(connected),
+            Err(e) => last_error = Some(e),
+        }
+    }
+    match last_error {
+        Some(e) if e.kind() == ErrorKind::TimedOut && time_left(deadline).is_err() => {
+            Err(failure::timeout())
+        }
+        Some(e) => Err(failure::network(e)),
+        None => Err(failure::network("no address")),
     }
 }
 
@@ -231,25 +351,31 @@ fn send(socket: &mut Socket, text: String) -> Result<(), Failure> {
         .map_err(from_socket_error)
 }
 
-fn set_read_timeout(socket: &Socket, timeout: Duration) {
-    let stream = match socket.get_ref() {
-        MaybeTlsStream::Plain(stream) => stream,
-        MaybeTlsStream::Rustls(stream) => stream.get_ref(),
-        _ => return,
-    };
-    let _ = stream.set_read_timeout(Some(timeout));
+/// The connection under the WebSocket, with or without TLS. `connect` makes
+/// no other kind.
+fn connection(socket: &mut Socket) -> Option<&mut Deadlined> {
+    match socket.get_mut() {
+        MaybeTlsStream::Plain(stream) => Some(stream),
+        MaybeTlsStream::Rustls(stream) => Some(stream.get_mut()),
+        _ => None,
+    }
 }
 
+fn set_read_timeout(socket: &mut Socket, timeout: Duration) {
+    if let Some(stream) = connection(socket) {
+        let _ = stream.stream.set_read_timeout(Some(timeout));
+    }
+}
+
+/// Waits until the server has accepted the session settings, until the
+/// connection's deadline.
 fn wait_until_ready(socket: &mut Socket, collector: &mut Collector) -> Result<(), Failure> {
-    let deadline = Instant::now() + READY_TIMEOUT;
     while !collector.session_ready {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if connection(socket).is_none_or(|stream| stream.left().is_err()) {
             return Err(Failure::Realtime(
                 "The server did not acknowledge the live session settings.",
             ));
         }
-        set_read_timeout(socket, left);
         match socket.read() {
             Ok(Message::Text(text)) => {
                 collector.apply(text.as_str());
@@ -279,7 +405,7 @@ fn run(
     commands: mpsc::Receiver<Command>,
     mut on_partial: Box<dyn FnMut(&str) + Send>,
 ) -> Result<String, Failure> {
-    set_read_timeout(&socket, POLL);
+    set_read_timeout(&mut socket, POLL);
     let mut upsampler = Upsampler::default();
     let mut pending: Vec<f32> = Vec::new();
     let mut committed = false;
@@ -687,6 +813,91 @@ mod tests {
             deltas.apply(&event(json!({"type": "conversation.item.input_audio_transcription.delta", "delta": delta})));
         }
         assert_eq!(deltas.current_text(), "One two");
+    }
+
+    /// A local server that accepts one connection and hands it to `serve`.
+    fn local_server(serve: impl FnOnce(TcpStream) + Send + 'static) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                serve(stream);
+            }
+        });
+        format!("ws://127.0.0.1:{port}/v1/realtime")
+    }
+
+    const SHORT: Duration = Duration::from_millis(800);
+
+    #[test]
+    fn a_dripping_handshake_ends_at_the_deadline() {
+        // A valid answer, one byte at a time, keeps every single read short.
+        let url = local_server(|mut stream| {
+            let start = b"HTTP/1.1 101 Switching Protocols\r\nX-Slow: ";
+            let bytes = start.iter().chain(std::iter::repeat(&b'a')).take(200);
+            for byte in bytes {
+                if stream.write_all(&[*byte]).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let started = Instant::now();
+        let opened = connect(&url, None, Instant::now() + SHORT);
+        assert_eq!(opened.err(), Some(failure::timeout()));
+        assert!(started.elapsed() < SHORT + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn waits_for_the_acknowledgement_only_until_the_deadline() {
+        let url = local_server(|stream| {
+            // Completes the handshake, then says nothing.
+            let _socket = tungstenite::accept(stream);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let started = Instant::now();
+        let mut socket = connect(&url, None, Instant::now() + SHORT).unwrap();
+        let ready = wait_until_ready(&mut socket, &mut Collector::default());
+        assert_eq!(
+            ready.err(),
+            Some(Failure::Realtime(
+                "The server did not acknowledge the live session settings."
+            ))
+        );
+        assert!(started.elapsed() < SHORT + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_dropped_session_does_not_send_its_queued_audio() {
+        // A server that accepts the session and then reads no more, as an
+        // uplink too slow for the audio.
+        let (done, wait) = mpsc::channel::<()>();
+        let url = local_server(move |stream| {
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let _ = socket.read();
+            let ready = json!({"type": "session.updated"}).to_string();
+            socket.send(Message::Text(ready.into())).unwrap();
+            let _ = wait.recv();
+        });
+        let base = url.replace("ws://", "http://").replace("/v1/realtime", "");
+        let profile = Profile {
+            base_url: base,
+            selected_model_id: "gpt-live-transcribe".into(),
+            ..Profile::default()
+        };
+        let options = Options::default();
+        let session = Session::open(&profile, None, &options, Box::new(|_| {})).unwrap();
+        // Ten minutes of audio, far more than the socket buffers hold.
+        let second = vec![0.1_f32; SOURCE_RATE as usize];
+        for _ in 0..600 {
+            session.send_audio(second.clone());
+        }
+        // The session thread is now blocked in a write.
+        std::thread::sleep(Duration::from_secs(1));
+        let dropped = Instant::now();
+        drop(session);
+        assert!(dropped.elapsed() < Duration::from_secs(1));
+        let _ = done.send(());
     }
 
     #[test]

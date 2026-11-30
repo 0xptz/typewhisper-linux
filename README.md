@@ -208,6 +208,15 @@ end when the app quits and their input closes. A plugin starts with SIGTTOU
 ignored, so that its log lines reach a terminal set to `stty tostop` instead
 of stopping it in the background.
 
+A transcription may take 30 seconds plus the length of its audio before the
+app stops the plugin; a local engine such as Whisper may ask for more. The
+cloud plugins give up earlier, so that they report a slow server in their
+own words: a batch request after 25 seconds plus the audio, and a Realtime
+session after 12 seconds to open, counted from the name lookup to the
+server's acknowledgement, and 10 seconds plus the audio for the final
+transcript. A Realtime session it gives up on is closed at once, without
+sending the audio still waiting for a slow connection.
+
 A plugin that needs settings, such as the API key of a cloud service, gets them
 from the app over the same connection and stores nothing itself. The app keeps
 the keys in the desktop's keyring: GNOME Keyring or KWallet through the Secret

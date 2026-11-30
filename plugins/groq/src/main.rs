@@ -24,9 +24,11 @@ const SELECTED_MODEL: &str = "selectedModel";
 /// Groq's limit for an uploaded file, about 13 minutes of audio.
 const MAXIMUM_UPLOAD_BYTES: usize = 25_000_000;
 /// Time for the request besides the length of the audio, so that the plugin
-/// gives up before the host's watchdog does: the host allows 30 seconds plus
-/// the length of the audio.
+/// gives up before the host's watchdog does: the host allows
+/// [`tw_plugin_protocol::DEFAULT_TRANSCRIPTION_BASE`] plus the length of the audio.
 const REQUEST_TIME: Duration = Duration::from_secs(25);
+const _: () =
+    assert!(REQUEST_TIME.as_secs() < tw_plugin_protocol::DEFAULT_TRANSCRIPTION_BASE.as_secs());
 
 struct Model {
     id: &'static str,
