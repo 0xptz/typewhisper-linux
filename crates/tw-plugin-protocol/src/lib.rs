@@ -319,6 +319,7 @@ pub fn write_frame(output: &mut impl Write, frame: &Frame) -> io::Result<()> {
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
     /// Same ID as on macOS and Windows, for example `com.typewhisper.parakeet`.
+    /// The host only runs plugins whose ID passes [`is_valid_plugin_id`].
     pub id: String,
     pub name: String,
     pub version: String,
@@ -331,6 +332,31 @@ pub struct Manifest {
     pub locality: String,
     /// `x64` and `arm64`, as in the Windows plugin catalog.
     pub architectures: Vec<String>,
+}
+
+/// The longest plugin ID, far above any real one and well below the 255
+/// bytes a file name may have.
+pub const MAX_PLUGIN_ID_LEN: usize = 128;
+
+/// True for an ID the host accepts: 1 to [`MAX_PLUGIN_ID_LEN`] ASCII letters,
+/// digits, dots, hyphens and underscores, starting and ending with a letter
+/// or digit, as reverse-DNS IDs such as `com.typewhisper.whisper-cpp` are.
+///
+/// The ID names the plugin's data folder, its settings keys, its keyring
+/// entries and its settings page, so it may hold no path separator, no `..`
+/// on its own, no whitespace and no control character. The last character
+/// rule keeps IDs apart on Windows, which drops trailing dots from file names.
+pub fn is_valid_plugin_id(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
+        return false;
+    };
+    bytes.len() <= MAX_PLUGIN_ID_LEN
+        && first.is_ascii_alphanumeric()
+        && last.is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 #[cfg(test)]
@@ -464,5 +490,27 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(manifest.protocol_version, PROTOCOL_VERSION);
+        assert!(is_valid_plugin_id(&manifest.id));
+    }
+
+    #[test]
+    fn accepts_only_plain_plugin_ids() {
+        for id in [
+            "com.typewhisper.parakeet",
+            "com.typewhisper.whisper-cpp",
+            "com.typewhisper.openai-compatible",
+            "org.example.My_Plugin2",
+            "x",
+        ] {
+            assert!(is_valid_plugin_id(id), "{id}");
+        }
+        let long = "a".repeat(MAX_PLUGIN_ID_LEN + 1);
+        for id in [
+            "", ".", "..", "../x", "a/b", "/abs", ".hidden", "com.x.", "-x", "a b", "a\nb", "a\0b",
+            "ä", &long,
+        ] {
+            assert!(!is_valid_plugin_id(id), "{id:?}");
+        }
+        assert!(is_valid_plugin_id(&long[1..]));
     }
 }
