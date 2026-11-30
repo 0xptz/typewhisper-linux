@@ -155,6 +155,11 @@ msgstr "このキーは Ctrl、Alt、Super と組み合わせてください。�
 msgid "This combination is reserved."
 msgstr "この組み合わせは予約されています。"
 
+#. Leave {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting."
+msgstr "{file} は TypeWhisper の起動後に読み込まれました。この設定を変更するには TypeWhisper を再起動してください。"
+
 #. Leave {error} as it is.
 #: crates/tw-platform/src/settings.rs
 msgid "There is no folder for the settings file: {error}"

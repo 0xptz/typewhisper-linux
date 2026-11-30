@@ -155,6 +155,11 @@ msgstr "Usa Ctrl, Alt o Super con esta tecla. Las teclas de función, Insert, Pa
 msgid "This combination is reserved."
 msgstr "Esta combinación está reservada."
 
+#. Leave {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting."
+msgstr "{file} se leyó solo después de iniciar TypeWhisper; reinicia TypeWhisper para cambiar este ajuste."
+
 #. Leave {error} as it is.
 #: crates/tw-platform/src/settings.rs
 msgid "There is no folder for the settings file: {error}"
