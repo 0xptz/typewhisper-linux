@@ -79,7 +79,10 @@ extension display it.
 As on macOS, a dictation can play a sound when the recording starts, when its
 text is in and at an error: one of the app's own sounds, a sound of the desktop's
 sound theme, or a file the user added. The start sound plays once the microphone
-delivers.
+delivers. An added file is copied into the app's sounds folder, a hidden file
+without its leading dots. A saved choice, which may come from another computer,
+plays only a sound of that folder or a theme sound by its plain name; one that
+names another place, such as `custom:../x.wav`, plays nothing.
 While a dictation records, other apps can play more quietly and media players can
 pause. Ducking lowers each other app's stream through PulseAudio, as on Windows,
 and restores the exact volume afterwards, after a crash on the next start; a
