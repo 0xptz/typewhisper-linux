@@ -54,7 +54,7 @@ use crate::kwin_script;
 use crate::languages::{self, LanguageSelection, Task};
 use crate::output::{self, Delivery, Preferences, ReviewReason, Target};
 use crate::overlay::Overlay;
-use crate::pages::advanced::{AdvancedPage, EscapeNote};
+use crate::pages::advanced::{AdvancedPage, EscapeFacts, EscapeNote};
 use crate::pages::dictation::DictationPage;
 use crate::pages::discover::DiscoverPage;
 use crate::pages::general::GeneralPage;
@@ -1129,6 +1129,8 @@ impl App {
             hotkeys.can_configure() && !self.configuring.get(),
         );
         drop(hotkeys);
+        // Advanced points to the Cancel hotkey only while it is bound.
+        self.refresh_escape_note();
         self.refresh_hero();
     }
 
@@ -1210,7 +1212,7 @@ impl App {
         let state = self.state.borrow();
         EscapeRoute::new(EscapeMeans {
             x11,
-            gnome: is_gnome(),
+            gnome_shell: is_gnome_shell(),
             extension: state.bridge.as_ref().is_some_and(|b| b.takes_cancel_key()),
             kglobalaccel: state.kglobalaccel.is_some(),
             portal: state.connection.is_some(),
@@ -1220,21 +1222,17 @@ impl App {
     /// Advanced says when the desktop gives the app no Esc.
     fn refresh_escape_note(&self) {
         let route = self.escape_route();
-        let x11 = self.hotkeys.borrow().records_keys();
+        let hotkeys = self.hotkeys.borrow();
         let state = self.state.borrow();
-        let note = match route {
-            // Without the session bus no hotkey binds, which the hotkeys'
-            // notice says; X11 needs no extension.
-            EscapeRoute::None if x11 => EscapeNote::None,
-            EscapeRoute::None => EscapeNote::NeedsExtension,
-            // The X11 grab of Esc failed: another app holds it.
-            EscapeRoute::Portal if state.escape_unassigned && x11 => EscapeNote::TakenByApp,
-            EscapeRoute::Portal if state.escape_unassigned => EscapeNote::NoKey,
-            EscapeRoute::KGlobalAccel if state.escape_grab.refused() => EscapeNote::Taken,
-            _ => EscapeNote::None,
+        let facts = EscapeFacts {
+            x11: hotkeys.records_keys(),
+            gnome_shell: is_gnome_shell(),
+            hotkeys_bound: hotkeys.is_open() && !hotkeys.is_paused(),
+            unassigned: state.escape_unassigned,
+            refused: state.escape_grab.refused(),
         };
-        drop(state);
-        self.ui.advanced.show_escape(note);
+        drop((hotkeys, state));
+        self.ui.advanced.show_escape(EscapeNote::new(route, facts));
     }
 
     /// Removes the warning after the first of two Esc presses, and forgets
@@ -2896,11 +2894,9 @@ fn load_hotkeys(x11: bool) -> Stored {
     }
 }
 
-/// GNOME stores exactly the shortcuts a session binds, so a second session
-/// for Esc would make it forget the others.
-fn is_gnome() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|desktops| desktops.split(':').any(|d| d.eq_ignore_ascii_case("GNOME")))
+/// The session runs GNOME Shell, see [`hotkeys::gnome_shell`].
+fn is_gnome_shell() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| hotkeys::gnome_shell(&desktops))
 }
 
 /// Connects to the desktop portals and binds the hotkeys. Binding waits for
