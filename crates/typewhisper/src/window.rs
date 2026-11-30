@@ -17,6 +17,11 @@ pub const DICTATION: &str = "dictation";
 pub const RECOVERY: &str = "recovery";
 pub const HOTKEYS: &str = "hotkeys";
 pub const ADVANCED: &str = "advanced";
+pub const DISCOVER_PLUGINS: &str = "discover-plugins";
+
+/// The longest name or reason shown for a plugin that cannot run. They come
+/// from the plugin's manifest, which anyone can write.
+const MAX_SHOWN_CHARS: usize = 120;
 
 /// The built-in pages in the macOS app's order: name, title and icon. A line
 /// separates the sections, without headings, as on macOS and Windows. The
@@ -66,7 +71,7 @@ const SECTIONS: &[&[(&str, &str, &str)]] = &[
         ("premium", n_("Premium"), "starred-symbolic"),
     ],
     &[(
-        "discover-plugins",
+        DISCOVER_PLUGINS,
         n_("Discover Plugins"),
         "application-x-addon-symbolic",
     )],
@@ -115,6 +120,10 @@ pub struct SettingsWindow {
     entries: Rc<RefCell<Vec<Entry>>>,
     /// Called with the name of each page the sidebar selects.
     shown: RefCell<Vec<Shown>>,
+    /// Plugins That Cannot Run on Discover Plugins, hidden while there are
+    /// none, and its list.
+    cannot_run: adw::PreferencesGroup,
+    cannot_run_list: gtk::ListBox,
 }
 
 impl SettingsWindow {
@@ -193,6 +202,15 @@ impl SettingsWindow {
         ));
         application.add_action(&about);
 
+        let cannot_run_list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .css_classes(["boxed-list"])
+            .build();
+        let cannot_run = adw::PreferencesGroup::builder()
+            .title(tr("Plugins That Cannot Run"))
+            .visible(false)
+            .build();
+        cannot_run.add(&cannot_run_list);
         let this = Rc::new(Self {
             window,
             toasts,
@@ -202,6 +220,8 @@ impl SettingsWindow {
             sidebar,
             entries: Rc::default(),
             shown: RefCell::default(),
+            cannot_run,
+            cannot_run_list,
         });
         let entries = Rc::clone(&this.entries);
         this.sidebar.set_header_func(move |row, before| {
@@ -221,7 +241,13 @@ impl SettingsWindow {
                     .iter()
                     .find(|(page, _)| *page == name)
                     .map(|(_, widget)| widget.clone())
-                    .unwrap_or_else(|| placeholder(&title, icon).upcast());
+                    .unwrap_or_else(|| {
+                        if name == DISCOVER_PLUGINS {
+                            discover_page(&title, icon, &this.cannot_run)
+                        } else {
+                            placeholder(&title, icon).upcast()
+                        }
+                    });
                 this.insert(None, section, name, &title, icon, &page);
             }
         }
@@ -383,6 +409,21 @@ impl SettingsWindow {
         self.shown.borrow_mut().push(Box::new(shown));
     }
 
+    /// Lists the plugins that cannot run on Discover Plugins, by title and
+    /// reason, in place of those listed before. None hides the list.
+    pub fn show_plugins_that_cannot_run(&self, plugins: &[(String, String)]) {
+        self.cannot_run_list.remove_all();
+        for (title, reason) in plugins {
+            let row = adw::ActionRow::builder()
+                .title(shown_text(title))
+                .subtitle(shown_text(reason))
+                .use_markup(false)
+                .build();
+            self.cannot_run_list.append(&row);
+        }
+        self.cannot_run.set_visible(!plugins.is_empty());
+    }
+
     pub fn toast(&self, text: &str) {
         self.toasts
             .add_toast(adw::Toast::builder().title(text).use_markup(false).build());
@@ -455,6 +496,51 @@ fn placeholder(title: &str, icon: &str) -> adw::StatusPage {
         .title(title)
         .description(tr(LATER))
         .build()
+}
+
+/// Discover Plugins: the placeholder, with the plugins that cannot run below
+/// it once there are any.
+fn discover_page(title: &str, icon: &str, cannot_run: &adw::PreferencesGroup) -> gtk::Widget {
+    let status = placeholder(title, icon);
+    status.set_vexpand(true);
+    let clamp = adw::Clamp::builder()
+        .child(cannot_run)
+        .margin_start(12)
+        .margin_end(12)
+        .margin_bottom(24)
+        .build();
+    // A long list scrolls on its own, below the placeholder.
+    let list = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .child(&clamp)
+        .build();
+    list.set_visible(false);
+    cannot_run
+        .bind_property("visible", &list, "visible")
+        .sync_create()
+        .build();
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    page.append(&status);
+    page.append(&list);
+    page.upcast()
+}
+
+/// Text from a plugin's manifest on one line, shortened to
+/// [`MAX_SHOWN_CHARS`].
+fn shown_text(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let line = line.trim();
+    if line.chars().count() <= MAX_SHOWN_CHARS {
+        return line.to_owned();
+    }
+    let mut short: String = line.chars().take(MAX_SHOWN_CHARS - 1).collect();
+    short.push('…');
+    short
 }
 
 /// The About dialog. Like the macOS app's About panel, it names the app and
@@ -536,6 +622,14 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), 18);
-        assert_eq!(SECTIONS[PLUGIN_SECTION][0].0, "discover-plugins");
+        assert_eq!(SECTIONS[PLUGIN_SECTION][0].0, DISCOVER_PLUGINS);
+    }
+
+    #[test]
+    fn shows_manifest_text_on_one_short_line() {
+        assert_eq!(shown_text(" Parakeet\n2 "), "Parakeet 2");
+        let long = shown_text(&"x".repeat(500));
+        assert_eq!(long.chars().count(), MAX_SHOWN_CHARS);
+        assert!(long.ends_with('…'));
     }
 }

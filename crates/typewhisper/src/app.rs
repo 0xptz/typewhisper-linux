@@ -31,7 +31,9 @@ use tw_platform::shortcuts::{
 };
 use tw_platform::sound::{self, Clip};
 use tw_platform::zbus;
-use tw_plugin_host::{InstalledPlugin, PluginError, PluginProcess, discover, plugin_dirs};
+use tw_plugin_host::{
+    Discovery, InstalledPlugin, PluginError, PluginProcess, SkipReason, discover, plugin_dirs,
+};
 use tw_plugin_protocol::{PluginSettings, SpokenLanguages, TranscriptionOptions, error_kind};
 
 use crate::APP_ID;
@@ -3052,6 +3054,19 @@ fn missing_plugin() -> String {
     }
 }
 
+/// Why a plugin cannot run, for Discover Plugins. The details of a broken
+/// manifest are for its maker, and go to the log.
+fn skip_reason(reason: &SkipReason) -> String {
+    match reason {
+        SkipReason::NeedsNewerApp { required } => tr_with(
+            "Requires TypeWhisper {version} or newer",
+            &[("version", required)],
+        ),
+        SkipReason::OtherArchitecture { .. } => tr("Not built for this computer's processor"),
+        SkipReason::InvalidManifest(_) => tr("The plugin's manifest is not valid"),
+    }
+}
+
 /// Carries out the engine setup. Applies each request and step outcome to the
 /// state machine in the order they come, and does what it asks for. Only
 /// steps touch a plugin during setup, and the machine starts the next one only
@@ -3139,21 +3154,40 @@ async fn run_step(app: Rc<App>, generation: u64, step: Step<Plugin>) {
 }
 
 /// Finds the transcription plugins, or why there are none. Keeps every
-/// plugin for the sidebar.
+/// plugin for the sidebar, logs every plugin folder that was passed over,
+/// and lists those plugins on Discover Plugins that have no copy that runs.
 async fn find_engines(app: &App) -> Result<Found, String> {
-    let plugins = gio::spawn_blocking(|| -> Result<Vec<InstalledPlugin>, String> {
+    let found = gio::spawn_blocking(|| -> Result<Discovery, String> {
         let data = tw_platform::data_dir().map_err(|e| e.to_string())?;
-        Ok(discover(&plugin_dirs(&data.join("plugins"))))
+        Ok(discover(
+            &plugin_dirs(&data.join("plugins")),
+            env!("CARGO_PKG_VERSION"),
+        ))
     })
     .await
     .unwrap_or_else(|_| Err(tr("The plugin host crashed.")))?;
+    for skipped in &found.skipped {
+        eprintln!("typewhisper: skipping the plugin in {skipped}");
+    }
+    let cannot_run: Vec<(String, String)> = found
+        .cannot_run()
+        .into_iter()
+        .map(|skipped| (skipped.title(), skip_reason(&skipped.reason)))
+        .collect();
+    app.ui.window.show_plugins_that_cannot_run(&cannot_run);
+    let plugins = found.plugins;
     // By name, as the macOS app lists them.
     let mut listed = plugins.clone();
     listed.sort_by_cached_key(|p| p.manifest.name.to_lowercase());
     app.state.borrow_mut().plugins = listed;
     let engines = engines(plugins);
     if engines.is_empty() {
-        return Err(missing_plugin());
+        // Installing one again would not help.
+        return Err(if cannot_run.is_empty() {
+            missing_plugin()
+        } else {
+            tr("An installed plugin cannot run. See Discover Plugins.")
+        });
     }
     let saved = app.settings.borrow().string(settings::SELECTED_ENGINE);
     Ok(Found { engines, saved })

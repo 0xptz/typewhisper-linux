@@ -454,6 +454,19 @@ msgstr "No hay ningún motor de voz instalado. Instala un complemento de motor, 
 msgid "No speech engine is installed."
 msgstr "No hay ningún motor de voz instalado."
 
+#. Leave {version} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Requires TypeWhisper {version} or newer"
+msgstr "Requiere TypeWhisper {version} o posterior"
+
+#: crates/typewhisper/src/app.rs
+msgid "Not built for this computer's processor"
+msgstr "No está compilado para el procesador de este equipo"
+
+#: crates/typewhisper/src/app.rs
+msgid "The plugin's manifest is not valid"
+msgstr "El manifiesto del plugin no es válido"
+
 #: crates/typewhisper/src/app.rs
 msgid "API key saved."
 msgstr "Clave de API guardada."
@@ -465,6 +478,10 @@ msgstr "Clave de API eliminada."
 #: crates/typewhisper/src/app.rs
 msgid "The plugin host crashed."
 msgstr "El host de plugins se bloqueó."
+
+#: crates/typewhisper/src/app.rs
+msgid "An installed plugin cannot run. See Discover Plugins."
+msgstr "Un plugin instalado no se puede ejecutar. Consulta Descubrir plugins."
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
@@ -2459,6 +2476,10 @@ msgstr "Ajustes"
 #: crates/typewhisper/src/window.rs
 msgid "Main Menu"
 msgstr "Menú principal"
+
+#: crates/typewhisper/src/window.rs
+msgid "Plugins That Cannot Run"
+msgstr "Plugins que no se pueden ejecutar"
 
 #: crates/typewhisper/src/window.rs
 msgid "Source Code"

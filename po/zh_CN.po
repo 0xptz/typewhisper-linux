@@ -454,6 +454,19 @@ msgstr "未安装语音引擎。请安装一个引擎附加组件，例如 {add_
 msgid "No speech engine is installed."
 msgstr "未安装语音引擎。"
 
+#. Leave {version} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Requires TypeWhisper {version} or newer"
+msgstr "需要 TypeWhisper {version} 或更高版本"
+
+#: crates/typewhisper/src/app.rs
+msgid "Not built for this computer's processor"
+msgstr "不是为此电脑的处理器构建的"
+
+#: crates/typewhisper/src/app.rs
+msgid "The plugin's manifest is not valid"
+msgstr "插件的清单无效"
+
 #: crates/typewhisper/src/app.rs
 msgid "API key saved."
 msgstr "API 密钥已保存。"
@@ -465,6 +478,10 @@ msgstr "API 密钥已移除。"
 #: crates/typewhisper/src/app.rs
 msgid "The plugin host crashed."
 msgstr "插件主机崩溃了。"
+
+#: crates/typewhisper/src/app.rs
+msgid "An installed plugin cannot run. See Discover Plugins."
+msgstr "已安装的插件无法运行。请参阅“发现插件”。"
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
@@ -2459,6 +2476,10 @@ msgstr "设置"
 #: crates/typewhisper/src/window.rs
 msgid "Main Menu"
 msgstr "主菜单"
+
+#: crates/typewhisper/src/window.rs
+msgid "Plugins That Cannot Run"
+msgstr "无法运行的插件"
 
 #: crates/typewhisper/src/window.rs
 msgid "Source Code"

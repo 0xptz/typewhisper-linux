@@ -189,6 +189,22 @@ crash cannot take the app down. Plugins will come from the in-app catalog, as
 Flatpak extensions (`com.typewhisper.TypeWhisper.Plugin.*`) and as `.deb`/`.rpm`
 packages.
 
+The app looks for plugins in the folders of `$TYPEWHISPER_PLUGIN_PATH`
+(colon-separated, for development), then in its own plugin folder, then in
+the Flatpak add-ons and in `/usr/lib/typewhisper/plugins` and
+`/usr/local/lib/typewhisper/plugins`. It passes over a plugin whose
+`manifest.json` cannot be read, whose ID is not 1 to 128 letters, digits,
+dots, hyphens and underscores starting and ending with a letter or digit,
+that speaks another protocol version, whose executable lies outside its
+folder, whose `minHostVersion` is newer than the app, or whose
+`architectures` lack this computer's processor (`x64`, `arm64`, or Rust's
+name for any other, such as `riscv64`). Of the copies of a plugin left, the
+highest version runs, and on a tie a system copy, so a newer copy that
+cannot run never hides an older one that can. Every copy passed over is
+logged; a plugin with no copy that runs, and a broken manifest outside the
+system folders, are listed under Plugins That Cannot Run on Discover
+Plugins, with the reason.
+
 Each plugin runs in a process group of its own. A plugin that does not answer
 in time, or that is still running a moment after the app asked it to shut
 down, is stopped with its whole group, so a wrapper script that starts the

@@ -454,6 +454,19 @@ msgstr "音声エンジンがインストールされていません。エンジ
 msgid "No speech engine is installed."
 msgstr "音声エンジンがインストールされていません。"
 
+#. Leave {version} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Requires TypeWhisper {version} or newer"
+msgstr "TypeWhisper {version} 以降が必要です"
+
+#: crates/typewhisper/src/app.rs
+msgid "Not built for this computer's processor"
+msgstr "このコンピュータのプロセッサ向けにビルドされていません"
+
+#: crates/typewhisper/src/app.rs
+msgid "The plugin's manifest is not valid"
+msgstr "プラグインのマニフェストが無効です"
+
 #: crates/typewhisper/src/app.rs
 msgid "API key saved."
 msgstr "APIキーを保存しました。"
@@ -465,6 +478,10 @@ msgstr "APIキーを削除しました。"
 #: crates/typewhisper/src/app.rs
 msgid "The plugin host crashed."
 msgstr "プラグインホストがクラッシュしました。"
+
+#: crates/typewhisper/src/app.rs
+msgid "An installed plugin cannot run. See Discover Plugins."
+msgstr "インストール済みのプラグインを実行できません。「プラグインを見つける」を確認してください。"
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
@@ -2459,6 +2476,10 @@ msgstr "設定"
 #: crates/typewhisper/src/window.rs
 msgid "Main Menu"
 msgstr "メインメニュー"
+
+#: crates/typewhisper/src/window.rs
+msgid "Plugins That Cannot Run"
+msgstr "実行できないプラグイン"
 
 #: crates/typewhisper/src/window.rs
 msgid "Source Code"

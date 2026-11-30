@@ -9,7 +9,12 @@
 //!    with the plugin folder inside, and distribution packages under
 //!    `/usr/lib/typewhisper/plugins`.
 //!
-//! For the same plugin ID the highest version wins; on a tie a system copy wins.
+//! A copy is passed over when its manifest cannot be read, its ID is not
+//! allowed, it speaks another protocol version, its executable lies outside
+//! its folder, it needs a newer app, or it is not built for this computer's
+//! processor. Of the copies left, for the same plugin ID the highest version
+//! wins; on a tie a system copy wins. So a newer copy that cannot run never
+//! hides an older one that can.
 //!
 //! Each plugin runs in its own process group. When the host stops a plugin,
 //! it kills the whole group, so a wrapper script that starts the real engine
@@ -30,7 +35,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde_json::{Value, json};
 use tw_plugin_protocol::{
     CAPABILITY_SETTINGS, Frame, Manifest, PROTOCOL_VERSION, PluginSettings, SETTINGS_UPDATE,
-    SpokenLanguages, TranscriptionOptions, read_frame, write_frame,
+    SpokenLanguages, TranscriptionOptions, is_valid_plugin_id, read_frame, write_frame,
 };
 
 /// Mount point of the `com.typewhisper.TypeWhisper.Plugin` extension point.
@@ -91,41 +96,258 @@ fn subfolders(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Reads every `*/manifest.json` below the given folders.
-pub fn discover(dirs: &[(PathBuf, bool)]) -> Vec<InstalledPlugin> {
-    let mut found: Vec<InstalledPlugin> = Vec::new();
+/// What [`discover`] found.
+#[derive(Debug, Default)]
+pub struct Discovery {
+    /// The copy to run of each plugin, by ID.
+    pub plugins: Vec<InstalledPlugin>,
+    /// Every plugin folder that was passed over, in search order, also those
+    /// of plugins that have a usable copy elsewhere. Log them; show the user
+    /// [`Discovery::cannot_run`].
+    pub skipped: Vec<SkippedPlugin>,
+}
+
+/// A plugin folder whose plugin cannot run here.
+#[derive(Debug, Clone)]
+pub struct SkippedPlugin {
+    pub dir: PathBuf,
+    pub is_system: bool,
+    /// As far as the manifest says; it may be broken.
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub reason: SkipReason,
+}
+
+impl SkippedPlugin {
+    /// The plugin's name, or its folder's when the manifest names none.
+    pub fn title(&self) -> String {
+        self.name.clone().unwrap_or_else(|| {
+            self.dir.file_name().map_or_else(
+                || self.dir.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        })
+    }
+}
+
+impl std::fmt::Display for SkippedPlugin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.dir.display())?;
+        if let Some(id) = &self.id {
+            write!(f, " ({id:?}")?;
+            if let Some(version) = &self.version {
+                write!(f, " {version:?}")?;
+            }
+            write!(f, ")")?;
+        }
+        write!(f, ": {}", self.reason)
+    }
+}
+
+/// Why a plugin cannot run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipReason {
+    /// It needs a newer app than this one.
+    NeedsNewerApp { required: String },
+    /// It is not built for this computer's processor, named as in
+    /// [`Manifest::architectures`].
+    OtherArchitecture { host: String },
+    /// A mistake of the plugin's maker: a manifest that cannot be read, an ID
+    /// that is not allowed, another protocol version, or an executable outside
+    /// the plugin's folder. Says which, in English, for the log.
+    InvalidManifest(String),
+}
+
+impl std::fmt::Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SkipReason::NeedsNewerApp { required } => {
+                write!(f, "needs TypeWhisper {required} or newer")
+            }
+            SkipReason::OtherArchitecture { host } => {
+                write!(f, "not built for this processor ({host})")
+            }
+            SkipReason::InvalidManifest(detail) => write!(f, "{detail}"),
+        }
+    }
+}
+
+impl Discovery {
+    /// The skipped plugins the user should hear of: one copy of each plugin
+    /// that has no usable copy, the newest, and manifests without an ID that
+    /// the user or a developer put in place. A copy that a usable one stands
+    /// in for needs nothing from the user; the log names it.
+    pub fn cannot_run(&self) -> Vec<&SkippedPlugin> {
+        let mut shown: Vec<&SkippedPlugin> = Vec::new();
+        for skipped in &self.skipped {
+            let Some(id) = &skipped.id else {
+                if !skipped.is_system {
+                    shown.push(skipped);
+                }
+                continue;
+            };
+            if self.plugins.iter().any(|p| &p.manifest.id == id) {
+                continue;
+            }
+            match shown.iter_mut().find(|s| s.id.as_ref() == Some(id)) {
+                Some(existing) => {
+                    let newer = compare_versions(
+                        skipped.version.as_deref().unwrap_or(""),
+                        existing.version.as_deref().unwrap_or(""),
+                    ) == Ordering::Greater;
+                    if newer {
+                        *existing = skipped;
+                    }
+                }
+                None => shown.push(skipped),
+            }
+        }
+        shown
+    }
+}
+
+/// This computer's processor, named as in [`Manifest::architectures`]: `x64`
+/// and `arm64` as in the Windows plugin catalog, any other by Rust's name.
+pub fn host_architecture() -> &'static str {
+    architecture_name(std::env::consts::ARCH)
+}
+
+fn architecture_name(rust_arch: &'static str) -> &'static str {
+    match rust_arch {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// Reads every `*/manifest.json` below the given folders, and keeps the
+/// plugins that can run with this app, `host_version`, on this computer.
+/// Incompatible copies are passed over before the versions are compared, so
+/// that a newer one cannot stand in for an older one that works.
+pub fn discover(dirs: &[(PathBuf, bool)], host_version: &str) -> Discovery {
+    discover_for(dirs, host_version, host_architecture())
+}
+
+fn discover_for(dirs: &[(PathBuf, bool)], host_version: &str, arch: &str) -> Discovery {
+    let mut found = Discovery::default();
     for (root, is_system) in dirs {
         let Ok(entries) = std::fs::read_dir(root) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let dir = entry.path();
-            let Ok(text) = std::fs::read_to_string(dir.join("manifest.json")) else {
-                continue;
-            };
-            let Ok(manifest) = serde_json::from_str::<Manifest>(&text) else {
-                continue;
-            };
-            if manifest.protocol_version != PROTOCOL_VERSION || !is_inside(&manifest.executable) {
-                continue;
-            }
-            let candidate = InstalledPlugin {
-                manifest,
-                dir,
-                is_system: *is_system,
+        let mut folders: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        // The same order on every start, for the same choice and the same log.
+        folders.sort();
+        for dir in folders {
+            let candidate = match check(&dir, *is_system, host_version, arch) {
+                Checked::NoPlugin => continue,
+                Checked::Skipped(skipped) => {
+                    found.skipped.push(skipped);
+                    continue;
+                }
+                Checked::Usable(plugin) => *plugin,
             };
             match found
+                .plugins
                 .iter_mut()
                 .find(|p| p.manifest.id == candidate.manifest.id)
             {
                 Some(existing) if prefer(&candidate, existing) => *existing = candidate,
                 Some(_) => {}
-                None => found.push(candidate),
+                None => found.plugins.push(candidate),
             }
         }
     }
-    found.sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
     found
+        .plugins
+        .sort_by(|a, b| a.manifest.id.cmp(&b.manifest.id));
+    found
+}
+
+enum Checked {
+    /// The folder has no `manifest.json`, as the `share` folder of a Flatpak
+    /// extension.
+    NoPlugin,
+    Skipped(SkippedPlugin),
+    Usable(Box<InstalledPlugin>),
+}
+
+/// Reads one folder's manifest and checks that its plugin can run here.
+fn check(dir: &Path, is_system: bool, host_version: &str, arch: &str) -> Checked {
+    let skipped = |value: Option<&Value>, reason| {
+        let text = |key: &str| {
+            value
+                .and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        Checked::Skipped(SkippedPlugin {
+            dir: dir.to_path_buf(),
+            is_system,
+            id: text("id"),
+            name: text("name"),
+            version: text("version"),
+            reason,
+        })
+    };
+    let text = match std::fs::read_to_string(dir.join("manifest.json")) {
+        Ok(text) => text,
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Checked::NoPlugin;
+        }
+        Err(error) => {
+            let reason =
+                SkipReason::InvalidManifest(format!("manifest.json cannot be read: {error}"));
+            return skipped(None, reason);
+        }
+    };
+    let value = serde_json::from_str::<Value>(&text).ok();
+    let manifest = match serde_json::from_str::<Manifest>(&text) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            let reason =
+                SkipReason::InvalidManifest(format!("manifest.json is not valid: {error}"));
+            return skipped(value.as_ref(), reason);
+        }
+    };
+    let invalid = |detail: String| skipped(value.as_ref(), SkipReason::InvalidManifest(detail));
+    if !is_valid_plugin_id(&manifest.id) {
+        return invalid(format!("the plugin ID {:?} is not allowed", manifest.id));
+    }
+    if manifest.protocol_version != PROTOCOL_VERSION {
+        return invalid(format!(
+            "it speaks plugin protocol {}, the app speaks {PROTOCOL_VERSION}",
+            manifest.protocol_version
+        ));
+    }
+    if !is_inside(&manifest.executable) {
+        return invalid(format!(
+            "its executable {:?} lies outside its folder",
+            manifest.executable
+        ));
+    }
+    if compare_versions(&manifest.min_host_version, host_version) == Ordering::Greater {
+        let required = manifest.min_host_version.clone();
+        return skipped(value.as_ref(), SkipReason::NeedsNewerApp { required });
+    }
+    if !manifest
+        .architectures
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case(arch))
+    {
+        let host = arch.to_owned();
+        return skipped(value.as_ref(), SkipReason::OtherArchitecture { host });
+    }
+    Checked::Usable(Box::new(InstalledPlugin {
+        manifest,
+        dir: dir.to_path_buf(),
+        is_system,
+    }))
 }
 
 /// A relative path that cannot leave the plugin folder.
@@ -142,21 +364,64 @@ fn prefer(candidate: &InstalledPlugin, existing: &InstalledPlugin) -> bool {
     }
 }
 
-/// Compares dotted numeric versions; missing or non-numeric parts count as 0.
+/// Compares versions such as `1.10.0`, part by part as numbers; missing or
+/// non-numeric parts count as 0. As in Semantic Versioning, build metadata
+/// after `+` is ignored, and a pre-release such as `1.0.0-beta.2` comes
+/// before its release, its own parts compared as numbers when both are, and
+/// otherwise as text.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let split = |v: &str| {
+        let v = v.split_once('+').map_or(v, |(v, _)| v);
+        match v.split_once('-') {
+            Some((core, pre)) => (core.to_owned(), Some(pre.to_owned())),
+            None => (v.to_owned(), None),
+        }
+    };
+    let ((a_core, a_pre), (b_core, b_pre)) = (split(a.trim()), split(b.trim()));
     let parse = |v: &str| {
         v.split('.')
             .map(|p| p.parse::<u64>().unwrap_or(0))
             .collect::<Vec<_>>()
     };
-    let (a, b) = (parse(a), parse(b));
-    for i in 0..a.len().max(b.len()) {
-        match a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)) {
+    let (a_parts, b_parts) = (parse(&a_core), parse(&b_core));
+    for i in 0..a_parts.len().max(b_parts.len()) {
+        match a_parts
+            .get(i)
+            .unwrap_or(&0)
+            .cmp(b_parts.get(i).unwrap_or(&0))
+        {
             Ordering::Equal => continue,
             other => return other,
         }
     }
-    Ordering::Equal
+    match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(a), Some(b)) => compare_pre_releases(&a, &b),
+    }
+}
+
+/// Semantic Versioning's order of pre-releases: numbers below words, a
+/// shorter list below a longer one that starts the same.
+fn compare_pre_releases(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.split('.'), b.split('.'));
+    loop {
+        let order = match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => x.cmp(y),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -681,15 +946,34 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
 
-    fn write_plugin(root: &Path, folder: &str, version: &str, executable: &str) {
-        let dir = root.join(folder);
-        std::fs::create_dir_all(&dir).unwrap();
-        let manifest = json!({
+    /// The app version the tests discover with.
+    const HOST: &str = "0.1.0";
+
+    fn manifest(version: &str, executable: &str) -> Value {
+        json!({
             "id": "com.typewhisper.example", "name": "Example", "version": version, "protocolVersion": 1,
             "minHostVersion": "0.1.0", "executable": executable, "categories": ["transcription"],
-            "locality": "local", "architectures": ["x64", "arm64"]
-        });
+            "locality": "local", "architectures": [host_architecture()]
+        })
+    }
+
+    fn write_manifest(root: &Path, folder: &str, manifest: &Value) {
+        let dir = root.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    }
+
+    fn write_plugin(root: &Path, folder: &str, version: &str, executable: &str) {
+        write_manifest(root, folder, &manifest(version, executable));
+    }
+
+    /// A plugin with `changes` made to the usual manifest.
+    fn write_changed(root: &Path, folder: &str, version: &str, changes: Value) {
+        let mut manifest = manifest(version, "bin/example");
+        for (key, value) in changes.as_object().unwrap() {
+            manifest[key] = value.clone();
+        }
+        write_manifest(root, folder, &manifest);
     }
 
     fn temp_root(name: &str) -> PathBuf {
@@ -705,12 +989,12 @@ mod tests {
         let (user, system) = (root.join("user"), root.join("system"));
         write_plugin(&user, "a", "1.10.0", "bin/example");
         write_plugin(&system, "a", "1.9.3", "bin/example");
-        let found = discover(&[(user.clone(), false), (system.clone(), true)]);
+        let found = discover(&[(user.clone(), false), (system.clone(), true)], HOST).plugins;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].manifest.version, "1.10.0");
 
         write_plugin(&system, "a", "1.10.0", "bin/example");
-        let found = discover(&[(user, false), (system, true)]);
+        let found = discover(&[(user, false), (system, true)], HOST).plugins;
         assert!(found[0].is_system);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -720,7 +1004,144 @@ mod tests {
         let root = temp_root("paths");
         write_plugin(&root, "a", "1.0.0", "../../bin/sh");
         write_plugin(&root, "b", "1.0.0", "/bin/sh");
-        assert!(discover(&[(root.clone(), false)]).is_empty());
+        let found = discover(&[(root.clone(), false)], HOST);
+        assert!(found.plugins.is_empty());
+        assert_eq!(found.skipped.len(), 2);
+        assert!(
+            found.skipped.iter().all(
+                |s| matches!(&s.reason, SkipReason::InvalidManifest(d) if d.contains("outside"))
+            )
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_run_does_not_hide_one_that_can() {
+        let root = temp_root("compatible");
+        let (user, system) = (root.join("user"), root.join("system"));
+        let dirs = [(user.clone(), false), (system.clone(), true)];
+        write_plugin(&system, "a", "0.1.0", "bin/example");
+        let check = |changes: Value| {
+            write_changed(&user, "a", "9.0.0", changes);
+            let found = discover(&dirs, HOST);
+            assert_eq!(found.plugins.len(), 1);
+            assert_eq!(found.plugins[0].manifest.version, "0.1.0");
+            assert_eq!(found.skipped.len(), 1);
+            assert_eq!(found.skipped[0].dir, user.join("a"));
+            assert_eq!(found.skipped[0].version.as_deref(), Some("9.0.0"));
+            // The working copy stands in, so there is nothing to show.
+            assert!(found.cannot_run().is_empty());
+            found.skipped[0].reason.clone()
+        };
+        assert_eq!(
+            check(json!({"minHostVersion": "99.0"})),
+            SkipReason::NeedsNewerApp {
+                required: "99.0".into()
+            }
+        );
+        assert_eq!(
+            check(json!({"architectures": ["riscv-none"]})),
+            SkipReason::OtherArchitecture {
+                host: host_architecture().into()
+            }
+        );
+        assert!(matches!(
+            check(json!({"architectures": []})),
+            SkipReason::OtherArchitecture { .. }
+        ));
+        assert!(matches!(
+            check(json!({"protocolVersion": 2})),
+            SkipReason::InvalidManifest(d) if d.contains("protocol 2")
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn reports_plugins_without_a_usable_copy() {
+        let root = temp_root("cannot-run");
+        let (user, system) = (root.join("user"), root.join("system"));
+        let dirs = [(user.clone(), false), (system.clone(), true)];
+        write_changed(&user, "a", "1.0.0", json!({"minHostVersion": "2.0"}));
+        write_changed(&system, "a", "1.1.0", json!({"minHostVersion": "3.0"}));
+        // Not a plugin: no manifest.
+        std::fs::create_dir_all(system.join("share")).unwrap();
+        // Broken manifests are named by their folder; one in a system folder
+        // is only logged.
+        write_manifest(&user, "broken", &json!({"name": 3}));
+        write_manifest(&system, "broken-system", &json!({}));
+
+        let found = discover(&dirs, "1.5.0");
+        assert!(found.plugins.is_empty());
+        assert_eq!(found.skipped.len(), 4);
+        let shown = found.cannot_run();
+        assert_eq!(shown.len(), 2);
+        // The newest copy of the plugin, in the place of the first.
+        assert_eq!(shown[0].title(), "Example");
+        assert_eq!(
+            shown[0].reason,
+            SkipReason::NeedsNewerApp {
+                required: "3.0".into()
+            }
+        );
+        assert_eq!(shown[1].title(), "broken");
+        assert!(matches!(shown[1].reason, SkipReason::InvalidManifest(_)));
+        let line = shown[0].to_string();
+        assert!(
+            line.contains("com.typewhisper.example") && line.contains("3.0"),
+            "{line}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_plugin_ids_that_are_no_folder_names() {
+        let root = temp_root("ids");
+        for (folder, id) in [
+            ("a", "../../escape"),
+            ("b", "/home"),
+            ("c", ".."),
+            ("d", ""),
+        ] {
+            write_changed(&root, folder, "1.0.0", json!({"id": id}));
+        }
+        let found = discover(&[(root.clone(), false)], HOST);
+        assert!(found.plugins.is_empty());
+        assert_eq!(found.skipped.len(), 4);
+        assert!(
+            found
+                .skipped
+                .iter()
+                .all(|s| matches!(&s.reason, SkipReason::InvalidManifest(d) if d.contains("ID")))
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn names_architectures_as_the_plugin_catalog_does() {
+        assert_eq!(architecture_name("x86_64"), "x64");
+        assert_eq!(architecture_name("aarch64"), "arm64");
+        assert_eq!(architecture_name("riscv64"), "riscv64");
+        let root = temp_root("arch");
+        write_changed(
+            &root,
+            "a",
+            "1.0.0",
+            json!({"architectures": ["X64", "ARM64"]}),
+        );
+        assert_eq!(
+            discover_for(&[(root.clone(), false)], HOST, "x64")
+                .plugins
+                .len(),
+            1
+        );
+        assert_eq!(
+            discover_for(&[(root.clone(), false)], HOST, "arm64")
+                .plugins
+                .len(),
+            1
+        );
+        let other = discover_for(&[(root.clone(), false)], HOST, "riscv64");
+        assert!(other.plugins.is_empty());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -740,7 +1161,9 @@ mod tests {
 
         let roots = subfolders(&root);
         assert_eq!(roots, std::slice::from_ref(&extension));
-        let found = discover(&[(extension, true)]);
+        let found = discover(&[(extension, true)], HOST);
+        assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+        let found = found.plugins;
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].manifest.id, "com.typewhisper.example");
         let _ = std::fs::remove_dir_all(root);
@@ -750,6 +1173,23 @@ mod tests {
     fn compares_versions_numerically() {
         assert_eq!(compare_versions("1.10.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
+        // Pre-releases come before their release, and in order.
+        assert_eq!(compare_versions("1.0.0-beta.2", "1.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-beta.2", "0.9.0"), Ordering::Greater);
+        assert_eq!(
+            compare_versions("1.0.0-beta.10", "1.0.0-beta.2"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-beta"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-alpha.1"),
+            Ordering::Less
+        );
+        assert_eq!(compare_versions("1.0.0-1", "1.0.0-alpha"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0+build.5", "1.0.0"), Ordering::Equal);
     }
 
     /// Short limits for the fake plugins. `quick` still leaves them time to start
@@ -788,7 +1228,9 @@ mod tests {
         let executable = dir.join("plugin");
         std::fs::write(&executable, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        discover(&[(root.to_path_buf(), false)]).remove(0)
+        discover(&[(root.to_path_buf(), false)], HOST)
+            .plugins
+            .remove(0)
     }
 
     /// Starts a fake plugin. While one test writes its script, another may be

@@ -454,6 +454,19 @@ msgstr "Es ist keine Engine für die Spracherkennung installiert. Installiere ei
 msgid "No speech engine is installed."
 msgstr "Es ist keine Engine für die Spracherkennung installiert."
 
+#. Leave {version} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Requires TypeWhisper {version} or newer"
+msgstr "Benötigt TypeWhisper {version} oder neuer"
+
+#: crates/typewhisper/src/app.rs
+msgid "Not built for this computer's processor"
+msgstr "Nicht für den Prozessor dieses Computers gebaut"
+
+#: crates/typewhisper/src/app.rs
+msgid "The plugin's manifest is not valid"
+msgstr "Das Manifest des Plugins ist ungültig"
+
 #: crates/typewhisper/src/app.rs
 msgid "API key saved."
 msgstr "API-Schlüssel gespeichert."
@@ -465,6 +478,10 @@ msgstr "API-Schlüssel entfernt."
 #: crates/typewhisper/src/app.rs
 msgid "The plugin host crashed."
 msgstr "Der Plugin-Host ist abgestürzt."
+
+#: crates/typewhisper/src/app.rs
+msgid "An installed plugin cannot run. See Discover Plugins."
+msgstr "Ein installiertes Plugin kann nicht laufen. Siehe Plugins entdecken."
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
@@ -2459,6 +2476,10 @@ msgstr "Einstellungen"
 #: crates/typewhisper/src/window.rs
 msgid "Main Menu"
 msgstr "Hauptmenü"
+
+#: crates/typewhisper/src/window.rs
+msgid "Plugins That Cannot Run"
+msgstr "Plugins, die nicht laufen können"
 
 #: crates/typewhisper/src/window.rs
 msgid "Source Code"
