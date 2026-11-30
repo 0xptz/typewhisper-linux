@@ -273,10 +273,11 @@ pub fn stored_file(x11: bool) -> &'static str {
 }
 
 impl Stored {
-    pub fn from_json(text: &str) -> Self {
-        let Ok(value) = serde_json::from_str::<Value>(text) else {
-            return Self::default();
-        };
+    /// Reads what [`to_json`](Self::to_json) wrote. Unknown actions and
+    /// fields of the wrong type are skipped; only text that is no JSON at
+    /// all is an error.
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        let value = serde_json::from_str::<Value>(text)?;
         let actions = |key: &str| -> Vec<Action> {
             value[key]
                 .as_array()
@@ -296,11 +297,11 @@ impl Stored {
                     .collect()
             })
             .unwrap_or_default();
-        Self {
+        Ok(Self {
             bound: actions("bound"),
             offered: actions("offered"),
             keys,
-        }
+        })
     }
 
     /// The first version kept only a flag that its one shortcut was bound.
@@ -1501,14 +1502,16 @@ mod tests {
         stored
             .keys
             .insert("dictate".into(), "Press <Control><Alt>d".into());
-        assert_eq!(Stored::from_json(&stored.to_json()), stored);
+        assert_eq!(Stored::from_json(&stored.to_json()).unwrap(), stored);
         let read = Stored::from_json(
             r#"{"bound": ["dictate", "palette", 3], "offered": ["toggle"], "keys": {"toggle": 1}}"#,
-        );
+        )
+        .unwrap();
         assert_eq!(read.bound, [Action::Hybrid]);
         assert_eq!(read.offered, [Action::Toggle]);
         assert!(read.keys.is_empty());
-        assert_eq!(Stored::from_json("not json"), Stored::default());
+        assert!(Stored::from_json("not json").is_err());
+        assert_eq!(Stored::from_json("[]").unwrap(), Stored::default());
     }
 
     fn x11(stored: Stored, paused: bool) -> Hotkeys {
