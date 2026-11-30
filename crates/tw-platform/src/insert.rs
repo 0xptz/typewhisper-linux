@@ -18,6 +18,10 @@
 //! Every path reads the types in [`read_order`] and, once the `image/png` is
 //! read, leaves out the images a toolkit encodes from it ([`skips`]). A type
 //! that cannot be read in full is left out as a whole, never cut short.
+//! Writing a type starts only while it still has the full [`WRITE_TIMEOUT`]
+//! before the restore gives up; a later request is declined without data.
+//! Only a reader slower than that can be left with part of a type, as the
+//! desktop hands the pipe to the reader as soon as the write begins.
 //! The previous content comes back even when the paste keys failed, and a
 //! restore that fails is only logged: the text was pasted all the same.
 //!
@@ -774,8 +778,15 @@ async fn paste(
                 Some(bytes)
             };
             let _writing = restored.writing();
-            let written = match (data, clipboard.selection_write(session, serial).await) {
-                (Some(data), Ok(fd)) => write_selection(fd, data, restored.write_limit()).await,
+            let written = match data {
+                Some(data) if restored.may_start() => {
+                    match clipboard.selection_write(session, serial).await {
+                        Ok(fd) => write_selection(fd, data, WRITE_TIMEOUT).await,
+                        Err(_) => false,
+                    }
+                }
+                // Declined without a pipe, so that the reader gets an error
+                // and no part of the data.
                 _ => false,
             };
             if written {
@@ -852,10 +863,11 @@ async fn offer(
     let serve = async {
         while let Some((_, mime, serial)) = transfers.next().await {
             let _writing = served.writing();
-            let written = match clipboard.selection_write(session, serial).await {
-                Ok(fd) => write_selection(fd, bytes, served.write_limit()).await,
-                Err(_) => false,
-            };
+            let written = served.may_start()
+                && match clipboard.selection_write(session, serial).await {
+                    Ok(fd) => write_selection(fd, bytes, WRITE_TIMEOUT).await,
+                    Err(_) => false,
+                };
             if written {
                 served.served(mime);
             }
@@ -970,7 +982,11 @@ async fn restore(
 /// Writes `data` into the pipe the desktop handed out for a clipboard type,
 /// without blocking the main loop on a desktop that reads slowly. False when
 /// the reader went away or `limit` passed first; the pipe then closes, which
-/// the desktop sees as an end of the data.
+/// the desktop sees as an end of the data. A reader that keeps reading is
+/// then left with the part written so far: the desktop handed it the pipe
+/// when the write began, and a failed `SelectionWriteDone` does not take
+/// that back. Hence a write starts only with the full `limit` ahead of it,
+/// see [`Restored::may_start`].
 async fn write_selection(
     fd: impl Into<std::os::fd::OwnedFd>,
     data: &[u8],
@@ -996,8 +1012,9 @@ struct Restored {
     types: std::cell::RefCell<std::collections::HashSet<String>>,
     last: std::cell::Cell<Option<std::time::Instant>>,
     writing: std::cell::Cell<usize>,
-    /// When a [`Self::wait`] gives up, also on a write still running.
-    deadline: std::cell::Cell<Option<std::time::Instant>>,
+    /// Until when a running [`Self::wait`] lets writes start: each one then
+    /// has its full [`WRITE_TIMEOUT`] before the wait gives up.
+    last_start: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 /// One write in progress, until dropped.
@@ -1021,15 +1038,14 @@ impl Restored {
         Writing(&self.writing)
     }
 
-    /// How long a write starting now may take: [`WRITE_TIMEOUT`], and no
-    /// longer than a running [`Self::wait`] waits.
-    fn write_limit(&self) -> Duration {
-        match self.deadline.get() {
-            Some(deadline) => deadline
-                .saturating_duration_since(std::time::Instant::now())
-                .min(WRITE_TIMEOUT),
-            None => WRITE_TIMEOUT,
-        }
+    /// Whether a write may start now: it gets its full [`WRITE_TIMEOUT`]
+    /// and must end before a running [`Self::wait`] gives up. A write that
+    /// started is never shortened, as the reader would keep a cut-short
+    /// copy; a request the wait has no time left for is declined instead.
+    fn may_start(&self) -> bool {
+        self.last_start
+            .get()
+            .is_none_or(|last_start| std::time::Instant::now() <= last_start)
     }
 
     /// No write is running, and every type was fetched, or some were and no
@@ -1046,12 +1062,13 @@ impl Restored {
 
     /// Waits until [`Self::done`], for `wait` at most, or longer while a
     /// write is running: a large type is not cut short. Each write ends by
-    /// itself within [`WRITE_TIMEOUT`], and all of them within `wait` plus
-    /// that, so stalled types do not add up.
+    /// itself within [`WRITE_TIMEOUT`], and as none starts after `wait`,
+    /// all of them end within `wait` plus that, so stalled types do not add
+    /// up.
     async fn wait(&self, offered: usize, wait: Duration) {
         let started = std::time::Instant::now();
         let deadline = started + wait + WRITE_TIMEOUT;
-        self.deadline.set(Some(deadline));
+        self.last_start.set(Some(started + wait));
         // The write ends at the deadline; the margin lets it report so.
         while !self.done(offered)
             && std::time::Instant::now() < deadline + Duration::from_millis(250)
@@ -1317,16 +1334,17 @@ mod tests {
     }
 
     #[test]
-    fn a_write_ends_with_the_wait() {
+    fn a_write_starts_only_with_its_full_time_before_the_wait_ends() {
         let restored = Restored::default();
-        assert_eq!(restored.write_limit(), WRITE_TIMEOUT);
-        restored
-            .deadline
-            .set(Some(std::time::Instant::now() + Duration::from_secs(1)));
-        assert!(restored.write_limit() <= Duration::from_secs(1));
-        restored
-            .deadline
-            .set(Some(std::time::Instant::now() - Duration::from_secs(1)));
-        assert_eq!(restored.write_limit(), Duration::ZERO);
+        assert!(restored.may_start());
+        // While the wait runs its own time, a write still has all of
+        // WRITE_TIMEOUT before the wait gives up.
+        let wait = Duration::from_millis(300);
+        async_io::block_on(future::join(restored.wait(1, wait), async {
+            Timer::after(Duration::from_millis(50)).await;
+            assert!(restored.may_start());
+        }));
+        // Past it, a request is declined rather than written in part.
+        assert!(!restored.may_start());
     }
 }
