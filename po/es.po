@@ -55,6 +55,106 @@ msgstr "TypeWhisper no tiene permiso para escribir. Permite la interacción remo
 msgid "TypeWhisper may not use the clipboard. Allow clipboard access in the desktop's dialog."
 msgstr "TypeWhisper no tiene permiso para usar el portapapeles. Permite el acceso al portapapeles en el diálogo del escritorio."
 
+#: crates/tw-platform/src/keys.rs
+msgid "Space"
+msgstr "Espacio"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Up"
+msgstr "Re Pág"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Down"
+msgstr "Av Pág"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Play/Pause"
+msgstr "Reproducir/Pausa"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Pause Media"
+msgstr "Pausar multimedia"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Stop Media"
+msgstr "Detener multimedia"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Previous Track"
+msgstr "Pista anterior"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Next Track"
+msgstr "Pista siguiente"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mute"
+msgstr "Silenciar"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Down"
+msgstr "Bajar volumen"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Up"
+msgstr "Subir volumen"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Microphone Mute"
+msgstr "Silenciar micrófono"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Media"
+msgstr "Multimedia"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Back"
+msgstr "Atrás"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Forward"
+msgstr "Adelante"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Refresh"
+msgstr "Actualizar"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Search"
+msgstr "Buscar"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Home Page"
+msgstr "Página de inicio"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mail"
+msgstr "Correo"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Favorites"
+msgstr "Favoritos"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Calculator"
+msgstr "Calculadora"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Tools"
+msgstr "Herramientas"
+
+#: crates/tw-platform/src/keys.rs
+msgid "This key can't be used in a shortcut. Choose another key."
+msgstr "Esta tecla no se puede usar en un atajo. Elige otra tecla."
+
+#: crates/tw-platform/src/keys.rs
+msgid "Use Ctrl, Alt or Super with this key. Function keys, Insert, Pause and media keys also work alone."
+msgstr "Usa Ctrl, Alt o Super con esta tecla. Las teclas de función, Insert, Pausa y las teclas multimedia también funcionan solas."
+
+#: crates/tw-platform/src/keys.rs
+msgid "This combination is reserved."
+msgstr "Esta combinación está reservada."
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs
 msgid "Cancelled"
 msgstr "Cancelado"
@@ -315,6 +415,16 @@ msgstr "Servidores con la API de OpenAI, como LM Studio, Ollama, vLLM o un servi
 msgid "The keyring could not be read: {error}"
 msgstr "No se pudo leer el depósito de claves: {error}"
 
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "{keys} is taken by another app."
+msgstr "Otra app ya usa {keys}."
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Shortcut moved from {action}."
+msgstr "Atajo movido desde {action}."
+
 #. Leave {add_on} as it is.
 #: crates/typewhisper/src/app.rs
 msgid "No speech engine is installed. Install an engine add-on, such as {add_on}, which runs offline with no API key."
@@ -390,7 +500,7 @@ msgstr "¿Descartar todas las grabaciones?"
 msgid "This will permanently delete all {count} recovery recordings."
 msgstr "Esto eliminará de forma permanente las {count} grabaciones de recuperación."
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/server_profiles.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/key_recorder.rs crates/typewhisper/src/server_profiles.rs
 msgid "Cancel"
 msgstr "Cancelar"
 
@@ -615,6 +725,23 @@ msgstr "El diálogo del escritorio se cerró antes de añadirlos."
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr "No hay ninguna tecla asignada. Asigna una en los ajustes de teclado del escritorio."
 
+#: crates/typewhisper/src/hotkeys.rs
+msgid "No key assigned. Record one on the Hotkeys page."
+msgstr "No hay ninguna tecla asignada. Graba una en la página Atajos de teclado."
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Hotkey taken"
+msgstr "Atajo ocupado"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app uses {keys}. Close it and try again, or choose another shortcut on the Hotkeys page."
+msgstr "Otra app usa {keys}. Ciérrala y vuelve a intentarlo, o elige otro atajo en la página Atajos de teclado."
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/hotkeys.rs
+msgid "Try Again"
+msgstr "Volver a intentarlo"
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -635,6 +762,18 @@ msgstr "Sin tecla"
 #: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/server_profiles.rs
 msgid "Not set up"
 msgstr "Sin configurar"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Taken by another app"
+msgstr "Ocupado por otra app"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Not in this keyboard layout"
+msgstr "No está en esta distribución de teclado"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Could not be set"
+msgstr "No se pudo asignar"
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Double"
@@ -659,6 +798,32 @@ msgstr "Presiona Esc otra vez para cancelar la grabación"
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Press Esc again to cancel transcription"
 msgstr "Presiona Esc otra vez para cancelar la transcripción"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press the new shortcut for {action}"
+msgstr "Pulsa el nuevo atajo para {action}"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel or Backspace to remove the shortcut."
+msgstr "Pulsa Esc para cancelar o Retroceso para quitar el atajo."
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel."
+msgstr "Pulsa Esc para cancelar."
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Remove Shortcut"
+msgstr "Quitar atajo"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Checking…"
+msgstr "Comprobando…"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "{keys} is taken by another app. Choose another shortcut."
+msgstr "Otra app ya usa {keys}. Elige otro atajo."
 
 #: crates/typewhisper/src/kglobalaccel.rs
 msgid "TypeWhisper: Cancel dictation (Esc)"
@@ -1283,10 +1448,6 @@ msgstr "Permisos"
 msgid "Restart"
 msgstr "Reiniciar"
 
-#: crates/typewhisper/src/pages/dictation.rs
-msgid "Try Again"
-msgstr "Volver a intentarlo"
-
 #: crates/typewhisper/src/pages/general.rs
 msgid "App Language"
 msgstr "Idioma de la app"
@@ -1316,6 +1477,28 @@ msgid "Last Transcription"
 msgstr "Última transcripción"
 
 #: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record Shortcut"
+msgstr "Grabar atajo"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Add Shortcut"
+msgstr "Agregar atajo"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record shortcut for {action}"
+msgstr "Grabar atajo para {action}"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Current shortcut: {keys}. Click to change."
+msgstr "Atajo actual: {keys}. Haz clic para cambiarlo."
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Clear shortcut"
+msgstr "Borrar atajo"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Change…"
 msgstr "Cambiar…"
 
@@ -1330,6 +1513,10 @@ msgstr "Las teclas se asignan en los ajustes del escritorio."
 #: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Recent Transcriptions"
 msgstr "Transcripciones recientes"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Click a shortcut to change it. The app takes the keys itself, as this desktop has no settings for them."
+msgstr "Haz clic en un atajo para cambiarlo. La app toma las teclas por sí misma, ya que este escritorio no tiene ajustes para ellas."
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Input Device"

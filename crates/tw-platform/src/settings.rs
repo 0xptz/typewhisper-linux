@@ -40,6 +40,15 @@ pub const DICTATION_HOTKEYS_PAUSED: &str = "dictationHotkeysPaused";
 /// `singleEscape`, `instant` or `disabled`. The macOS key and values.
 pub const CANCELLATION_BEHAVIOR: &str = "cancellationBehavior";
 
+/// The keys the user recorded for the hotkeys in an X11 session, where the
+/// desktop has no settings for them: an object of hotkey IDs (`dictate`,
+/// `push_to_talk`, `toggle`, `cancel`, `copy_last`, `paste_last`), each with
+/// a list of triggers in the XDG shortcuts format, such as
+/// `{"dictate": ["CTRL+ALT+d"], "toggle": []}`. Missing means the defaults,
+/// Ctrl+Alt+D for `dictate` only. Linux only: the macOS and Windows apps keep
+/// their keys in formats of their own, and the keys are not synced.
+pub const X11_HOTKEY_TRIGGERS: &str = "x11HotkeyTriggers";
+
 /// What happens with a dictation's text, in the Windows app's keys. With
 /// `autoPaste` on (the default), it is pasted into the focused field. With it
 /// off, it goes on the clipboard if `copyInsteadOfReview` is on, and otherwise
