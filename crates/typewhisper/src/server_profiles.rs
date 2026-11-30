@@ -287,11 +287,26 @@ impl ServerProfiles {
         }
         self.commit(profiles)?;
         let entry = secret_name(id);
+        // The keyring may have failed when the editor opened; try it again.
+        let missing = self.secrets.borrow().is_none();
+        if missing {
+            self.load_keys().await;
+        }
         let store = self.secrets.borrow().clone();
-        if let Some(store) = store
-            && let Err(error) = store.delete(PLUGIN_ID, &entry).await
-        {
-            eprintln!("typewhisper: the removed profile's key stays in the keyring: {error}");
+        match store {
+            Some(store) => {
+                if let Err(error) = store.delete(PLUGIN_ID, &entry).await {
+                    eprintln!(
+                        "typewhisper: the removed profile's key stays in the keyring: {error}"
+                    );
+                }
+            }
+            None => {
+                let reason = self.keyring_error.borrow().clone().unwrap_or_default();
+                eprintln!(
+                    "typewhisper: the removed profile's key may stay in the keyring: {reason}"
+                );
+            }
         }
         self.keys.borrow_mut().remove(&entry);
         self.host.changed(&self.plugin_settings());
