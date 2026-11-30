@@ -1147,21 +1147,21 @@ impl Editor {
             );
             return;
         }
-        let count = models.len().to_string();
+        let found = if models.len() == 1 {
+            tr("1 model found. Choose it and save the profile.")
+        } else {
+            tr_with(
+                "{count} models found. Choose models and save the profile.",
+                &[("count", &models.len().to_string())],
+            )
+        };
         *self.catalog.borrow_mut() = Some((
             profile.base_url.clone(),
             profile.api_version.clone(),
             models,
         ));
         self.show_models(&self.draft().model_suggestions());
-        self.models_status.show(
-            Outcome::Success,
-            &tr_with(
-                "{count} models found. Choose models and save the profile.",
-                &[("count", &count)],
-            ),
-            "",
-        );
+        self.models_status.show(Outcome::Success, &found, "");
     }
 
     async fn test_prompt(self: Rc<Self>) {
