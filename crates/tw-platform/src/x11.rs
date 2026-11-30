@@ -6,7 +6,10 @@
 //! the root window. So in an X11 session the app does these itself:
 //!
 //! - [`offer`] owns the `CLIPBOARD` selection and answers the requests for
-//!   it from a thread of its own, until another client takes it over.
+//!   it from a thread of its own, until another client takes it over. A
+//!   dictation that is only on the clipboard for the paste carries
+//!   `x-kde-passwordManagerHint`, which keeps it out of the histories of
+//!   Klipper, CopyQ and GPaste.
 //!   Content larger than [`INCR_CHUNK`] goes in pieces through the INCR
 //!   protocol of ICCCM 2.7.2, and a request for `MULTIPLE` fetches several
 //!   types at once, as clipboard managers do.
@@ -315,8 +318,13 @@ pub struct Item {
 /// What the clipboard held before a paste. Empty when nobody owned it.
 pub type Snapshot = Vec<Item>;
 
-/// The text types the app offers, as GTK and Qt ask for them.
-fn text_items(server: &Server, text: &str) -> Vec<Item> {
+/// What tells clipboard managers with a history (Klipper, CopyQ, GPaste) not
+/// to keep the content, as wl-clipboard-rs sets it on Wayland.
+const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
+/// The text types the app offers, as GTK and Qt ask for them, and with
+/// `sensitive` the hint that keeps the text out of clipboard histories.
+fn text_items(server: &Server, text: &str, sensitive: bool) -> Vec<Item> {
     let atoms = &server.atoms;
     let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
     let utf8 = |target| Item {
@@ -351,6 +359,15 @@ fn text_items(server: &Server, text: &str) -> Vec<Item> {
             data: latin1,
         });
     }
+    if sensitive {
+        // As Qt serves any MIME type: the type is the target.
+        items.push(Item {
+            target: atoms.password_hint,
+            type_: atoms.password_hint,
+            format: 8,
+            data: Arc::from(&b"secret"[..]),
+        });
+    }
     items
 }
 
@@ -367,6 +384,7 @@ struct Atoms {
     text: Atom,
     text_plain: Atom,
     text_plain_utf8: Atom,
+    password_hint: Atom,
     snapshot: Atom,
 }
 
@@ -385,6 +403,7 @@ impl Atoms {
             text,
             text_plain,
             text_plain_utf8,
+            password_hint,
             snapshot,
         ] = intern_all(
             connection,
@@ -401,6 +420,7 @@ impl Atoms {
                 "TEXT",
                 "text/plain",
                 "text/plain;charset=utf-8",
+                PASSWORD_HINT,
                 "TYPEWHISPER_SNAPSHOT",
             ],
         )?;
@@ -417,6 +437,7 @@ impl Atoms {
             text,
             text_plain,
             text_plain_utf8,
+            password_hint,
             snapshot,
         })
     }
@@ -920,11 +941,12 @@ fn incr_threshold(connection: &RustConnection) -> usize {
     max_property_bytes(connection).min(INCR_CHUNK)
 }
 
-/// Owns the clipboard with `text` on offer. Returns the offer's number for
+/// Owns the clipboard with `text` on offer, with `sensitive` marked so that
+/// clipboard histories do not keep it. Returns the offer's number for
 /// [`still_offered`].
-pub fn offer(text: &str) -> Result<u64, String> {
+pub fn offer(text: &str, sensitive: bool) -> Result<u64, String> {
     let server = server()?;
-    let items = text_items(&server, text);
+    let items = text_items(&server, text, sensitive);
     server
         .take(items, None)?
         .ok_or_else(|| "another app keeps the clipboard".into())
@@ -2315,7 +2337,7 @@ mod tests {
         let server = server().unwrap();
         let png = intern(&server.connection, PNG_NAME).unwrap();
         let image = noise(size);
-        let mut items = text_items(&server, "a picture");
+        let mut items = text_items(&server, "a picture", false);
         items.push(Item {
             target: png,
             type_: png,
@@ -2334,7 +2356,7 @@ mod tests {
     #[ignore = "needs an X11 display"]
     fn offers_reads_back_and_restores_the_clipboard() {
         let before = before();
-        let generation = offer("Grüße 🎙").unwrap();
+        let generation = offer("Grüße 🎙", false).unwrap();
         // Through the X server, not the shortcut for the app's own offer.
         let mine = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
         assert_eq!(snapshot(1 << 20, IDLE, TOTAL).as_ref(), Some(&mine));
@@ -2347,6 +2369,11 @@ mod tests {
                 .iter()
                 .any(|item| item.target == u32::from(AtomEnum::STRING))
         );
+        assert!(
+            !mine
+                .iter()
+                .any(|item| item.target == server().unwrap().atoms.password_hint)
+        );
         assert!(still_offered(generation));
         restore(before.clone(), generation).unwrap();
         let after = read_clipboard(64 << 20, IDLE, Duration::from_secs(5)).unwrap();
@@ -2356,6 +2383,19 @@ mod tests {
             data
         };
         assert_eq!(data(&after), data(&before));
+        put_back(before);
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn marks_a_dictation_sensitive() {
+        let before = before();
+        offer("x", true).unwrap();
+        let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        let (connection, _) = connect().unwrap();
+        let [hint] = intern_all(&connection, [PASSWORD_HINT]).unwrap();
+        let item = read.iter().find(|item| item.target == hint).unwrap();
+        assert_eq!((item.type_, &*item.data), (hint, &b"secret"[..]));
         put_back(before);
     }
 
