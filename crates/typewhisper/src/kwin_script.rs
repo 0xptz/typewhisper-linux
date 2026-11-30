@@ -33,16 +33,25 @@
 //!
 //! A `loadScript` that times out may still load the script once KWin gets to
 //! it, without running it. It counts as loaded, so the attempt unloads it
-//! again, and the next attempt does not take it for a leftover; KWin handles
-//! the calls of one connection in order, so the unload comes first.
+//! again. KWin only marks an unloaded script for deletion and drops it once
+//! it is back in its event loop, so a check it handles right after the
+//! unload may still find the script. The attempt therefore asks
+//! `isScriptLoaded` until the script is gone, for up to [`TIMEOUT_MS`], and
+//! the load never takes a name it may have loaded itself for a leftover: a
+//! name still loaded after the wait is passed over for the next one.
 //!
-//! The app loads the script, and takes reports from the owner of
-//! `org.kde.KWin`, only in a Plasma session: elsewhere no KWin holds the name,
-//! and any program on the session bus could claim it to report false windows.
-//! Inside Flatpak the app may not talk to KWin, so there are no reports there.
-//! The script uses the Plasma 6 API.
+//! In a Plasma session the app trusts the owner of `org.kde.KWin`. Elsewhere,
+//! where usually no KWin runs, any program on the session bus could claim the
+//! name to report false windows, so there the owner counts only when its
+//! program is `kwin_x11` or `kwin_wayland` and belongs to root, see
+//! [`runs_kwin`]: KWin as the window manager of LXQt, for instance. A KWin
+//! whose program the app may not read is not trusted there. Inside Flatpak
+//! the app may not talk to KWin, so there are no reports there. The script
+//! uses the Plasma 6 API.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::gio;
@@ -102,14 +111,16 @@ fn script_path() -> PathBuf {
         .join("kwin-focus.js")
 }
 
-/// The app may talk to KWin: it does not run inside Flatpak, and the session
-/// is Plasma's, whose KWin owns `org.kde.KWin`.
+/// The app may talk to KWin: it does not run inside Flatpak.
 pub fn available() -> bool {
     std::env::var_os("FLATPAK_ID").is_none()
-        && plasma(
-            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
-            std::env::var_os("KDE_FULL_SESSION").is_some(),
-        )
+}
+
+fn in_plasma() -> bool {
+    plasma(
+        std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+        std::env::var_os("KDE_FULL_SESSION").is_some(),
+    )
 }
 
 /// Plasma names itself `KDE` in `XDG_CURRENT_DESKTOP` and sets
@@ -121,21 +132,115 @@ fn plasma(current_desktop: Option<&str>, full_session: bool) -> bool {
 }
 
 /// Calls `appeared` with KWin's unique bus name each time `org.kde.KWin` gets
-/// an owner, and `vanished` when it loses one, also right away when no KWin
-/// runs. When one KWin replaces another, `vanished` comes first. The watch
-/// lasts until [`gio::bus_unwatch_name`].
+/// an owner that is KWin, and `vanished` when it loses one, also right away
+/// when no KWin runs. When one KWin replaces another, `vanished` comes first.
+/// Outside Plasma `appeared` waits for [`runs_kwin`], and an owner that left
+/// meanwhile is dropped. The watch lasts until [`gio::bus_unwatch_name`].
 pub fn watch(
     connection: &gio::DBusConnection,
     appeared: impl Fn(gio::DBusConnection, String) + 'static,
     vanished: impl Fn() + 'static,
 ) -> gio::WatcherId {
+    watch_with(connection, in_plasma(), kwin_program, appeared, vanished)
+}
+
+/// `program` tells whether a `/proc/<pid>/exe` is KWin's.
+fn watch_with(
+    connection: &gio::DBusConnection,
+    plasma: bool,
+    program: fn(&Path) -> bool,
+    appeared: impl Fn(gio::DBusConnection, String) + 'static,
+    vanished: impl Fn() + 'static,
+) -> gio::WatcherId {
+    // Counts the owners seen, so that a check that ends late can tell that
+    // its owner went.
+    let owners = Rc::new(Cell::new(0u64));
+    let appeared = Rc::new(appeared);
+    let seen = Rc::clone(&owners);
     gio::bus_watch_name_on_connection(
         connection,
         KWIN,
         gio::BusNameWatcherFlags::NONE,
-        move |connection, _, owner| appeared(connection, owner.to_owned()),
-        move |_, _| vanished(),
+        move |connection, _, owner| {
+            owners.set(owners.get() + 1);
+            if plasma {
+                appeared(connection, owner.to_owned());
+                return;
+            }
+            let (owners, number) = (Rc::clone(&owners), owners.get());
+            // The watch drops `appeared` when it ends.
+            let appeared = Rc::downgrade(&appeared);
+            let owner = owner.to_owned();
+            glib::spawn_future_local(async move {
+                let kwin = runs_kwin(&connection, &owner, program).await;
+                if owners.get() != number {
+                    return;
+                }
+                match appeared.upgrade() {
+                    Some(appeared) if kwin => appeared(connection, owner),
+                    Some(_) => eprintln!(
+                        "typewhisper: {KWIN} belongs to a program that is not KWin; its window \
+                         reports are ignored"
+                    ),
+                    None => {}
+                }
+            });
+        },
+        move |_, _| {
+            seen.set(seen.get() + 1);
+            vanished();
+        },
     )
+}
+
+/// The process behind the unique bus name `owner` runs KWin's program,
+/// installed by root, so not one a program of the user put there. KWin's
+/// own process may forbid reading its program, which then counts as not.
+async fn runs_kwin(
+    connection: &gio::DBusConnection,
+    owner: &str,
+    program: fn(&Path) -> bool,
+) -> bool {
+    let reply = connection
+        .call_future(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&(owner,).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            TIMEOUT_MS,
+        )
+        .await;
+    let Some((pid,)) = reply.ok().and_then(|reply| reply.get::<(u32,)>()) else {
+        return false;
+    };
+    program(Path::new(&format!("/proc/{pid}/exe")))
+}
+
+/// `exe` is a process's `/proc/<pid>/exe`.
+fn kwin_program(exe: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let named = std::fs::read_link(exe).ok().is_some_and(|program| {
+        program
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(kwin_name)
+    });
+    // The link leads to the program even once a package update replaced it.
+    named && std::fs::metadata(exe).is_ok_and(|program| program.uid() == 0)
+}
+
+/// The file name of KWin's program, also as Nix wraps it and as the link
+/// shows it once the file was replaced.
+fn kwin_name(name: &str) -> bool {
+    let name = name.strip_suffix(" (deleted)").unwrap_or(name);
+    let name = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix("-wrapped"))
+        .unwrap_or(name);
+    matches!(name, "kwin_x11" | "kwin_wayland")
 }
 
 /// Which knowledge of KWin is current. Each owner of `org.kde.KWin` starts a
@@ -228,13 +333,25 @@ async fn load_with(
     }
     let mut waited = Duration::ZERO;
     let mut result = Err(stopped());
+    // Names this load may have left loaded in KWin. They are never taken for
+    // a leftover of an earlier run.
+    let mut ours = Vec::new();
     for (attempt, &at) in attempts.iter().enumerate() {
         glib::timeout_future(at.saturating_sub(waited)).await;
         waited = waited.max(at);
         if !current() {
             return Err(stopped());
         }
-        result = attempt_load(connection, kwin, &path, reports, current, first_report).await;
+        result = attempt_load(
+            connection,
+            kwin,
+            &path,
+            &mut ours,
+            reports,
+            current,
+            first_report,
+        )
+        .await;
         match &result {
             Err(error) if transient(error) && attempt + 1 < attempts.len() => {}
             _ => break,
@@ -247,18 +364,21 @@ async fn load_with(
 }
 
 /// One attempt. Scripts it loaded that do not run are unloaded again when it
-/// gives up.
+/// gives up; `ours` holds the names that may still be loaded after that.
 async fn attempt_load(
     connection: &gio::DBusConnection,
     kwin: &str,
     path: &Path,
+    ours: &mut Vec<&'static str>,
     reports: &dyn Fn() -> u64,
     current: &dyn Fn() -> bool,
     first_report: Duration,
 ) -> Result<Loaded, glib::Error> {
     for name in NAMES {
-        let reply = scripting(connection, kwin, "isScriptLoaded", (name,).to_variant()).await?;
-        if reply.get::<(bool,)>() == Some((true,)) {
+        if ours.contains(&name) {
+            continue;
+        }
+        if is_loaded(connection, kwin, name).await? {
             unload_former(connection, kwin).await;
             return Ok(Loaded::Kept);
         }
@@ -273,26 +393,74 @@ async fn attempt_load(
             result = Err(stopped());
             break;
         }
-        let before = reports();
-        match start(connection, kwin, path, name).await {
-            Ok(()) => loaded.push(name),
-            Err((error, was_loaded)) => {
-                if was_loaded {
-                    loaded.push(name);
-                }
-                result = Err(error);
-                break;
+        if ours.contains(&name) {
+            // Unloaded by an earlier attempt, but perhaps not gone yet, in
+            // which case KWin would refuse the name.
+            if !matches!(is_loaded(connection, kwin, name).await, Ok(false)) {
+                continue;
             }
+            ours.retain(|&n| n != name);
+        }
+        let before = reports();
+        let started = start(connection, kwin, path, name).await;
+        if !matches!(started, Err((_, false))) {
+            loaded.push(name);
+            ours.push(name);
+        }
+        if let Err((error, _)) = started {
+            result = Err(error);
+            break;
         }
         if first_report_came(before, reports, first_report).await {
             unload_former(connection, kwin).await;
             return Ok(Loaded::Started(name));
         }
     }
-    for name in loaded {
-        let _ = scripting(connection, kwin, "unloadScript", (name,).to_variant()).await;
-    }
+    let left = unload_and_wait(connection, kwin, &loaded, current).await;
+    ours.retain(|name| !loaded.contains(name) || left.contains(name));
     result
+}
+
+async fn is_loaded(
+    connection: &gio::DBusConnection,
+    kwin: &str,
+    name: &str,
+) -> Result<bool, glib::Error> {
+    let reply = scripting(connection, kwin, "isScriptLoaded", (name,).to_variant()).await?;
+    Ok(reply.get::<(bool,)>() == Some((true,)))
+}
+
+/// Unloads `names` and waits up to [`TIMEOUT_MS`] until KWin dropped them.
+/// KWin deletes a script only once it is back in its event loop, so a call it
+/// handles right after the unload, such as the next attempt's
+/// `isScriptLoaded`, may still find it. Gives the names still loaded.
+async fn unload_and_wait(
+    connection: &gio::DBusConnection,
+    kwin: &str,
+    names: &[&'static str],
+    current: &dyn Fn() -> bool,
+) -> Vec<&'static str> {
+    const STEP: Duration = Duration::from_millis(50);
+    for name in names {
+        let _ = scripting(connection, kwin, "unloadScript", (*name,).to_variant()).await;
+    }
+    let start = std::time::Instant::now();
+    let within = Duration::from_millis(TIMEOUT_MS.unsigned_abs().into());
+    let mut left = names.to_vec();
+    loop {
+        let mut still = Vec::new();
+        for name in left {
+            // An error says nothing; the name counts as loaded.
+            if !matches!(is_loaded(connection, kwin, name).await, Ok(false)) {
+                still.push(name);
+            }
+        }
+        left = still;
+        if left.is_empty() || !current() || start.elapsed() >= within {
+            return left;
+        }
+        glib::timeout_future(STEP).await;
+    }
 }
 
 /// Loads the script as `name` and runs it. The flag in the error tells
@@ -437,9 +605,8 @@ async fn scripting(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::rc::Rc;
 
     #[test]
     fn script_calls_the_bridge() {
@@ -504,7 +671,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_plasma_session_has_kwin() {
+    fn only_kwins_program_is_kwin() {
+        assert!(kwin_name("kwin_x11"));
+        assert!(kwin_name("kwin_wayland"));
+        assert!(kwin_name("kwin_x11 (deleted)"));
+        assert!(kwin_name(".kwin_wayland-wrapped"));
+        assert!(!kwin_name("kwin"));
+        assert!(!kwin_name("kwin_x11.sh"));
+        assert!(!kwin_name("python3"));
+        // The test runs a program of the user, not KWin.
+        assert!(!kwin_program(Path::new("/proc/self/exe")));
+        assert!(!kwin_program(Path::new("/proc/0/exe")));
+    }
+
+    #[test]
+    fn a_plasma_session_names_itself() {
         assert!(plasma(Some("KDE"), false));
         assert!(plasma(Some("ubuntu:KDE"), false));
         assert!(plasma(None, true));
@@ -541,6 +722,9 @@ mod tests {
         /// How many of the next loads KWin carries out without answering.
         unanswered: u32,
         held: Vec<gio::DBusMethodInvocation>,
+        /// How long an unloaded script stays loaded, as KWin deletes it only
+        /// once it is back in its event loop.
+        delete_after: Duration,
         /// Reports of running TypeWhisper scripts, as the bridge counts them.
         reports: u64,
     }
@@ -587,21 +771,28 @@ mod tests {
                         }
                         "unloadScript" => {
                             let (name,) = params.get::<(String,)>().unwrap();
-                            let before = kwin.scripts.len();
-                            kwin.scripts.retain(|s| s.borrow().name != name);
-                            let gone = kwin.scripts.len() != before;
-                            // An unloaded script frees its path.
-                            let freed: Vec<u32> = kwin
-                                .paths
-                                .iter()
-                                .filter(|(_, (script, _))| script.borrow().name == name)
-                                .map(|(id, _)| *id)
-                                .collect();
-                            for id in freed {
-                                let (_, registration) = kwin.paths.remove(&id).unwrap();
-                                connection.unregister_object(registration).unwrap();
-                            }
-                            invocation.return_value(Some(&(gone,).to_variant()));
+                            let found = kwin.scripts.iter().any(|s| s.borrow().name == name);
+                            // KWin only calls deleteLater; the script leaves
+                            // its list once KWin is back in its event loop.
+                            let (state, connection) = (Rc::clone(&state), connection.clone());
+                            let delay = kwin.delete_after;
+                            glib::MainContext::ref_thread_default().spawn_local(async move {
+                                glib::timeout_future(delay).await;
+                                let mut kwin = state.borrow_mut();
+                                kwin.scripts.retain(|s| s.borrow().name != name);
+                                // An unloaded script frees its path.
+                                let freed: Vec<u32> = kwin
+                                    .paths
+                                    .iter()
+                                    .filter(|(_, (script, _))| script.borrow().name == name)
+                                    .map(|(id, _)| *id)
+                                    .collect();
+                                for id in freed {
+                                    let (_, registration) = kwin.paths.remove(&id).unwrap();
+                                    connection.unregister_object(registration).unwrap();
+                                }
+                            });
+                            invocation.return_value(Some(&(found,).to_variant()));
                         }
                         _ => unreachable!(),
                     }
@@ -790,8 +981,10 @@ mod tests {
                     Rc::clone(&done),
                 );
                 let (gone_owners, gone_tracker) = (Rc::clone(&owners), Rc::clone(&tracker));
-                watch(
+                watch_with(
                     &app,
+                    true,
+                    kwin_program,
                     move |connection, owner| {
                         owners.borrow_mut().push(Some(owner.clone()));
                         let generation = tracker.borrow_mut().appeared();
@@ -849,6 +1042,41 @@ mod tests {
         });
     }
 
+    /// Outside Plasma, the owner counts only when it runs KWin's program.
+    #[test]
+    fn outside_plasma_only_kwins_program_is_trusted() {
+        on_a_bus(|address| async move {
+            let app = connect(&address).await;
+            let owners = Rc::new(RefCell::new(Vec::<String>::new()));
+            let watch_for = |program: fn(&Path) -> bool| {
+                let owners = Rc::clone(&owners);
+                watch_with(
+                    &app,
+                    false,
+                    program,
+                    move |_, owner| owners.borrow_mut().push(owner),
+                    || {},
+                )
+            };
+            // The test's own program owns the name: not KWin.
+            let impostor = watch_for(kwin_program);
+            let host = connect(&address).await;
+            own_kwin(&host).await;
+            let trusted = watch_for(|exe| exe.starts_with("/proc"));
+            let owner = host.unique_name().unwrap().to_string();
+            for _ in 0..100 {
+                if !owners.borrow().is_empty() {
+                    break;
+                }
+                glib::timeout_future(Duration::from_millis(10)).await;
+            }
+            glib::timeout_future(Duration::from_millis(100)).await;
+            assert_eq!(*owners.borrow(), [owner]);
+            gio::bus_unwatch_name(impostor);
+            gio::bus_unwatch_name(trusted);
+        });
+    }
+
     #[test]
     fn a_script_that_does_not_start_is_loaded_under_the_next_name() {
         on_a_bus(|address| async move {
@@ -903,13 +1131,36 @@ mod tests {
             own_kwin(&host).await;
             let kwin = Rc::new(RefCell::new(Kwin::default()));
             fake_kwin(&host, &kwin, true);
-            // KWin loads the script but answers too late, as while it starts.
+            // KWin loads the script but answers too late, as while it starts,
+            // and is still busy when the unload comes.
             kwin.borrow_mut().unanswered = 1;
+            kwin.borrow_mut().delete_after = Duration::from_millis(200);
             let owner = host.unique_name().unwrap().to_string();
             let reports = || kwin.borrow().reports;
             let loaded = load_with(&app, &owner, &reports, &|| true, &QUICK, REPORT).await;
             assert_eq!(loaded.unwrap(), Loaded::Started(NAMES[0]));
             assert_eq!(kwin.borrow().loads, [NAMES[0], NAMES[0]]);
+            assert_eq!(kwin.borrow().reports, 1);
+        });
+    }
+
+    #[test]
+    fn a_load_without_answer_that_stays_loaded_is_passed_over() {
+        on_a_bus(|address| async move {
+            let app = connect(&address).await;
+            let host = connect(&address).await;
+            own_kwin(&host).await;
+            let kwin = Rc::new(RefCell::new(Kwin::default()));
+            fake_kwin(&host, &kwin, true);
+            // KWin drops the unloaded script only after the attempt stopped
+            // waiting for it.
+            kwin.borrow_mut().unanswered = 1;
+            kwin.borrow_mut().delete_after = Duration::from_millis(1500);
+            let owner = host.unique_name().unwrap().to_string();
+            let reports = || kwin.borrow().reports;
+            let loaded = load_with(&app, &owner, &reports, &|| true, &QUICK, REPORT).await;
+            assert_eq!(loaded.unwrap(), Loaded::Started(NAMES[1]));
+            assert_eq!(kwin.borrow().loads, [NAMES[0], NAMES[1]]);
             assert_eq!(kwin.borrow().reports, 1);
         });
     }
