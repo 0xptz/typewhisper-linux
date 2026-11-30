@@ -2475,6 +2475,10 @@ msgstr ""
 msgid "No models returned. You can enter model IDs manually."
 msgstr ""
 
+#: crates/typewhisper/src/server_profiles.rs
+msgid "1 model found. Choose it and save the profile."
+msgstr ""
+
 #. Leave {count} as it is.
 #: crates/typewhisper/src/server_profiles.rs
 msgid "{count} models found. Choose models and save the profile."

@@ -2475,6 +2475,10 @@ msgstr "连接已验证。"
 msgid "No models returned. You can enter model IDs manually."
 msgstr "未返回任何模型。你可以手动输入模型 ID。"
 
+#: crates/typewhisper/src/server_profiles.rs
+msgid "1 model found. Choose it and save the profile."
+msgstr "找到 1 个模型。请选择该模型并保存配置文件。"
+
 #. Leave {count} as it is.
 #: crates/typewhisper/src/server_profiles.rs
 msgid "{count} models found. Choose models and save the profile."

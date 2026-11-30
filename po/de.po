@@ -2475,6 +2475,10 @@ msgstr "Verbindung bestätigt."
 msgid "No models returned. You can enter model IDs manually."
 msgstr "Keine Modelle erhalten. Du kannst Modell-IDs manuell eingeben."
 
+#: crates/typewhisper/src/server_profiles.rs
+msgid "1 model found. Choose it and save the profile."
+msgstr "1 Modell gefunden. Wähle es und speichere das Profil."
+
 #. Leave {count} as it is.
 #: crates/typewhisper/src/server_profiles.rs
 msgid "{count} models found. Choose models and save the profile."
