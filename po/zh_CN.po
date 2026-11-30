@@ -55,6 +55,116 @@ msgstr "TypeWhisper 无权输入。请在桌面的对话框中允许远程交互
 msgid "TypeWhisper may not use the clipboard. Allow clipboard access in the desktop's dialog."
 msgstr "TypeWhisper 无权使用剪贴板。请在桌面的对话框中允许访问剪贴板。"
 
+#: crates/tw-platform/src/keys.rs
+msgid "Space"
+msgstr "空格"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Up"
+msgstr "Page Up"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Down"
+msgstr "Page Down"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Play/Pause"
+msgstr "播放/暂停"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Pause Media"
+msgstr "暂停媒体"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Stop Media"
+msgstr "停止媒体"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Previous Track"
+msgstr "上一曲"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Next Track"
+msgstr "下一曲"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mute"
+msgstr "静音"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Down"
+msgstr "降低音量"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Up"
+msgstr "提高音量"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Microphone Mute"
+msgstr "麦克风静音"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Media"
+msgstr "媒体"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Back"
+msgstr "返回"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Forward"
+msgstr "前进"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Refresh"
+msgstr "刷新"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Search"
+msgstr "搜索"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Home Page"
+msgstr "主页"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mail"
+msgstr "邮件"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Favorites"
+msgstr "收藏夹"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Calculator"
+msgstr "计算器"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Tools"
+msgstr "工具"
+
+#: crates/tw-platform/src/keys.rs
+msgid "This key can't be used in a shortcut. Choose another key."
+msgstr "此键不能用于快捷键。请选择其他键。"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Use Ctrl, Alt or Super with this key. Function keys, Insert, Pause and media keys also work alone."
+msgstr "请将此键与 Ctrl、Alt 或 Super 组合使用。功能键、Insert、Pause 和媒体键也可以单独使用。"
+
+#: crates/tw-platform/src/keys.rs
+msgid "This combination is reserved."
+msgstr "此组合已被保留。"
+
+#. Leave {error} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "There is no folder for the settings file: {error}"
+msgstr "设置文件没有所在的文件夹：{error}"
+
+#. Leave {error} and {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} could not be read ({error}), so it is not replaced."
+msgstr "无法读取 {file}（{error}），因此不会替换它。"
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs crates/typewhisper/src/catalog/job.rs
 msgid "Cancelled"
 msgstr "已取消"
@@ -511,7 +621,7 @@ msgstr "{plugin} 是你的听写引擎，且没有其他已启用的引擎。启
 msgid "Disable {plugin}?"
 msgstr "要禁用 {plugin} 吗？"
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/server_profiles.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/key_recorder.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/server_profiles.rs
 msgid "Cancel"
 msgstr "取消"
 
@@ -548,6 +658,26 @@ msgstr "提供 OpenAI API 的服务器，例如 LM Studio、Ollama、vLLM 或云
 #: crates/typewhisper/src/app.rs
 msgid "The keyring could not be read: {error}"
 msgstr "无法读取密钥环：{error}"
+
+#. Leave {file} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings."
+msgstr "无法读取你的设置文件，已将其另存为 {file}。TypeWhisper 已使用默认设置启动。"
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read."
+msgstr "无法读取你的设置文件（{error}）。在该文件可读取之前，TypeWhisper 使用默认设置，且不会保存更改。"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "{keys} is taken by another app."
+msgstr "{keys} 已被其他应用占用。"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Shortcut moved from {action}."
+msgstr "已从 {action} 移来快捷键。"
 
 #. Leave {add_on} as it is.
 #: crates/typewhisper/src/app.rs
@@ -873,6 +1003,23 @@ msgstr "添加之前，桌面的对话框已被关闭。"
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr "未分配按键。请在桌面的键盘设置中分配一个。"
 
+#: crates/typewhisper/src/hotkeys.rs
+msgid "No key assigned. Record one on the Hotkeys page."
+msgstr "未分配按键。请在快捷键页面录制一个。"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Hotkey taken"
+msgstr "快捷键已被占用"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app uses {keys}. Close it and try again, or choose another shortcut on the Hotkeys page."
+msgstr "其他应用正在使用 {keys}。请关闭该应用后重试，或在快捷键页面选择其他快捷键。"
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/hotkeys.rs
+msgid "Try Again"
+msgstr "重试"
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -893,6 +1040,18 @@ msgstr "无按键"
 #: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/server_profiles.rs
 msgid "Not set up"
 msgstr "尚未设置"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Taken by another app"
+msgstr "已被其他应用占用"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Not in this keyboard layout"
+msgstr "不在此键盘布局中"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Could not be set"
+msgstr "无法设置"
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Double"
@@ -917,6 +1076,32 @@ msgstr "再次按 Esc 取消录音"
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Press Esc again to cancel transcription"
 msgstr "再次按 Esc 取消转录"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press the new shortcut for {action}"
+msgstr "请按下 {action} 的新快捷键"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel or Backspace to remove the shortcut."
+msgstr "按 Esc 取消，按 Backspace 移除快捷键。"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel."
+msgstr "按 Esc 取消。"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Remove Shortcut"
+msgstr "移除快捷键"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Checking…"
+msgstr "正在检查…"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "{keys} is taken by another app. Choose another shortcut."
+msgstr "{keys} 已被其他应用占用。请选择其他快捷键。"
 
 #: crates/typewhisper/src/kglobalaccel.rs
 msgid "TypeWhisper: Cancel dictation (Esc)"
@@ -1545,10 +1730,6 @@ msgstr "权限"
 msgid "Restart"
 msgstr "重新启动"
 
-#: crates/typewhisper/src/pages/dictation.rs
-msgid "Try Again"
-msgstr "重试"
-
 #: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/server_profiles.rs
 msgid "Transcription"
 msgstr "转录"
@@ -1727,6 +1908,28 @@ msgid "Last Transcription"
 msgstr "上一次转录"
 
 #: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record Shortcut"
+msgstr "记录快捷键"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Add Shortcut"
+msgstr "添加快捷键"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record shortcut for {action}"
+msgstr "为 {action} 录制快捷键"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Current shortcut: {keys}. Click to change."
+msgstr "当前快捷键：{keys}。点击以更改。"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Clear shortcut"
+msgstr "清除快捷键"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Change…"
 msgstr "更改…"
 
@@ -1741,6 +1944,10 @@ msgstr "按键在桌面的设置中分配。"
 #: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Recent Transcriptions"
 msgstr "最近转录"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Click a shortcut to change it. The app takes the keys itself, as this desktop has no settings for them."
+msgstr "点击快捷键即可更改。此桌面没有相关设置，因此由应用自行占用这些按键。"
 
 #. Leave {plugin} as it is.
 #: crates/typewhisper/src/pages/job.rs

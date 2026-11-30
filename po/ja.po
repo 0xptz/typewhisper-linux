@@ -55,6 +55,116 @@ msgstr "TypeWhisper に入力が許可されていません。デスクトップ
 msgid "TypeWhisper may not use the clipboard. Allow clipboard access in the desktop's dialog."
 msgstr "TypeWhisper にクリップボードの使用が許可されていません。デスクトップのダイアログでクリップボードへのアクセスを許可してください。"
 
+#: crates/tw-platform/src/keys.rs
+msgid "Space"
+msgstr "スペース"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Up"
+msgstr "Page Up"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Down"
+msgstr "Page Down"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Play/Pause"
+msgstr "再生/一時停止"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Pause Media"
+msgstr "メディアを一時停止"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Stop Media"
+msgstr "メディアを停止"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Previous Track"
+msgstr "前のトラック"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Next Track"
+msgstr "次のトラック"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mute"
+msgstr "ミュート"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Down"
+msgstr "音量を下げる"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Up"
+msgstr "音量を上げる"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Microphone Mute"
+msgstr "マイクをミュート"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Media"
+msgstr "メディア"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Back"
+msgstr "戻る"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Forward"
+msgstr "進む"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Refresh"
+msgstr "更新"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Search"
+msgstr "検索"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Home Page"
+msgstr "ホームページ"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mail"
+msgstr "メール"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Favorites"
+msgstr "お気に入り"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Calculator"
+msgstr "電卓"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Tools"
+msgstr "ツール"
+
+#: crates/tw-platform/src/keys.rs
+msgid "This key can't be used in a shortcut. Choose another key."
+msgstr "このキーはショートカットに使用できません。別のキーを選んでください。"
+
+#: crates/tw-platform/src/keys.rs
+msgid "Use Ctrl, Alt or Super with this key. Function keys, Insert, Pause and media keys also work alone."
+msgstr "このキーは Ctrl、Alt、Super と組み合わせてください。ファンクションキー、Insert、Pause、メディアキーは単独でも使えます。"
+
+#: crates/tw-platform/src/keys.rs
+msgid "This combination is reserved."
+msgstr "この組み合わせは予約されています。"
+
+#. Leave {error} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "There is no folder for the settings file: {error}"
+msgstr "設定ファイルのフォルダがありません: {error}"
+
+#. Leave {error} and {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} could not be read ({error}), so it is not replaced."
+msgstr "{file} を読み取れなかったため ({error})、置き換えません。"
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs crates/typewhisper/src/catalog/job.rs
 msgid "Cancelled"
 msgstr "キャンセル済み"
@@ -511,7 +621,7 @@ msgstr "{plugin} はディクテーションのエンジンとして使用中で
 msgid "Disable {plugin}?"
 msgstr "{plugin} を無効にしますか？"
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/server_profiles.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/key_recorder.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/server_profiles.rs
 msgid "Cancel"
 msgstr "キャンセル"
 
@@ -548,6 +658,26 @@ msgstr "LM Studio、Ollama、vLLM、クラウドサービスなど、OpenAIのAP
 #: crates/typewhisper/src/app.rs
 msgid "The keyring could not be read: {error}"
 msgstr "キーリングを読み取れませんでした: {error}"
+
+#. Leave {file} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings."
+msgstr "設定ファイルを読み取れなかったため、{file} として退避しました。TypeWhisper はデフォルトの設定で起動しました。"
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read."
+msgstr "設定ファイルを読み取れませんでした ({error})。ファイルを読み取れるようになるまで、TypeWhisper はデフォルトの設定を使い、変更を保存しません。"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "{keys} is taken by another app."
+msgstr "{keys} は別のアプリが使用しています。"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Shortcut moved from {action}."
+msgstr "ショートカットを {action} から移動しました。"
 
 #. Leave {add_on} as it is.
 #: crates/typewhisper/src/app.rs
@@ -873,6 +1003,23 @@ msgstr "追加する前にデスクトップのダイアログが閉じられま
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr "キーが割り当てられていません。デスクトップのキーボード設定で割り当ててください。"
 
+#: crates/typewhisper/src/hotkeys.rs
+msgid "No key assigned. Record one on the Hotkeys page."
+msgstr "キーが割り当てられていません。ホットキーのページで記録してください。"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Hotkey taken"
+msgstr "ホットキーは使用中です"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app uses {keys}. Close it and try again, or choose another shortcut on the Hotkeys page."
+msgstr "別のアプリが {keys} を使用しています。そのアプリを閉じて再試行するか、ホットキーのページで別のショートカットを選んでください。"
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/hotkeys.rs
+msgid "Try Again"
+msgstr "再試行"
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -893,6 +1040,18 @@ msgstr "キーなし"
 #: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/server_profiles.rs
 msgid "Not set up"
 msgstr "未設定"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Taken by another app"
+msgstr "別のアプリが使用中"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Not in this keyboard layout"
+msgstr "このキーボード配列にありません"
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Could not be set"
+msgstr "設定できませんでした"
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Double"
@@ -917,6 +1076,32 @@ msgstr "Escを再度押して録音をキャンセル"
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Press Esc again to cancel transcription"
 msgstr "Escを再度押して文字起こしをキャンセル"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press the new shortcut for {action}"
+msgstr "{action} の新しいショートカットを押してください"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel or Backspace to remove the shortcut."
+msgstr "Esc でキャンセル、Backspace でショートカットを削除します。"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel."
+msgstr "Esc でキャンセルします。"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Remove Shortcut"
+msgstr "ショートカットを削除"
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Checking…"
+msgstr "確認中…"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "{keys} is taken by another app. Choose another shortcut."
+msgstr "{keys} は別のアプリが使用しています。別のショートカットを選んでください。"
 
 #: crates/typewhisper/src/kglobalaccel.rs
 msgid "TypeWhisper: Cancel dictation (Esc)"
@@ -1545,10 +1730,6 @@ msgstr "権限"
 msgid "Restart"
 msgstr "再起動"
 
-#: crates/typewhisper/src/pages/dictation.rs
-msgid "Try Again"
-msgstr "再試行"
-
 #: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/server_profiles.rs
 msgid "Transcription"
 msgstr "文字起こし"
@@ -1727,6 +1908,28 @@ msgid "Last Transcription"
 msgstr "最後の文字起こし"
 
 #: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record Shortcut"
+msgstr "ショートカットを記録する"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Add Shortcut"
+msgstr "ショートカットを追加"
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record shortcut for {action}"
+msgstr "{action} のショートカットを記録"
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Current shortcut: {keys}. Click to change."
+msgstr "現在のショートカット: {keys}。クリックして変更します。"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Clear shortcut"
+msgstr "ショートカットキーを削除"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Change…"
 msgstr "変更…"
 
@@ -1741,6 +1944,10 @@ msgstr "キーはデスクトップの設定で割り当てます。"
 #: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Recent Transcriptions"
 msgstr "最後のテキスト履歴"
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Click a shortcut to change it. The app takes the keys itself, as this desktop has no settings for them."
+msgstr "ショートカットをクリックして変更します。このデスクトップには設定がないため、アプリが自分でキーを割り当てます。"
 
 #. Leave {plugin} as it is.
 #: crates/typewhisper/src/pages/job.rs
