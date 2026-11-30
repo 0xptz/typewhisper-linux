@@ -1,6 +1,7 @@
-# Build environment for tools/appimage/build-appimage.sh. The app needs GTK 4.18
-# and libadwaita 1.8, which older distributions such as Ubuntu 24.04 and Linux
-# Mint 22 lack, so the AppImage is built here.
+# Build environment for tools/appimage/build-appimage.sh. Building the app needs
+# GTK 4.18 and libadwaita 1.8, which older distributions such as Ubuntu 24.04 and
+# Linux Mint 22 lack. The AppImage bundles both, but links against this image's
+# glibc (2.43), so it does not run on those older distributions either.
 FROM ubuntu:26.04
 
 ARG DEBIAN_FRONTEND=noninteractive

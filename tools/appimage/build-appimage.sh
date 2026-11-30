@@ -6,9 +6,11 @@
 #   tools/appimage/build-appimage.sh --host   build on this system, which needs the
 #                                             build dependencies of the README
 #
-# The app needs GTK 4.18 and libadwaita 1.8, so the container is Ubuntu 26.04
-# (tools/appimage/Dockerfile). An AppImage runs only on systems whose glibc is
-# at least as new as that of the system it was built on.
+# The app needs GTK 4.18 and libadwaita 1.8 to build, so the container is
+# Ubuntu 26.04 (tools/appimage/Dockerfile). The AppImage bundles GTK and
+# libadwaita, but not glibc, so it runs only on systems whose glibc is at least
+# as new as Ubuntu 26.04's (2.43); Ubuntu 24.04 and Linux Mint 22 (2.39) cannot
+# start it.
 set -euo pipefail
 
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
