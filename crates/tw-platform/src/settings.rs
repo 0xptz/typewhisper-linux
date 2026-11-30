@@ -6,12 +6,13 @@
 //! A missing or empty file means the defaults. A file that is not a JSON
 //! object, such as one a hand edit left with a stray comma, is moved aside as
 //! `settings.json.broken-<yyyymmddThhmmssZ>` and the app starts on the
-//! defaults. A file that cannot be read, for want of permission or through a
+//! defaults; behind a link, the target is copied there and emptied, so the
+//! link stays. A file that cannot be read, for want of permission or through a
 //! disk error, is never replaced: the app runs on the defaults and refuses to
 //! save until the file can be read again. [`Settings::problem`] tells which
 //! happened, so the app can say so.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -168,7 +169,8 @@ pub const HOST_PLUGIN_SETTINGS: &[&str] = &[
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadProblem {
     /// The file was no JSON object. It was moved to `aside`, and the defaults
-    /// apply and are saved.
+    /// apply and are saved. Behind a link, the target was copied to `aside`
+    /// and emptied, so the link stays.
     SetAside { aside: PathBuf, reason: String },
     /// The file could not be read, or was broken and could not be moved
     /// aside. It stays as it is, and settings are not saved until it can be
@@ -183,8 +185,11 @@ pub struct Settings {
     /// Why saving would replace a file that was not read.
     blocked: Option<String>,
     /// The keys changed while saving was blocked, to lay over the file once
-    /// it can be read.
-    touched: BTreeSet<String>,
+    /// it can be read, each with the value it had before its first change.
+    /// A key that goes back to that value, as when a caller undoes a change
+    /// that could not be saved, leaves the list: its value is only the
+    /// stand-in for the one in the file.
+    touched: BTreeMap<String, Option<Value>>,
     problem: Option<LoadProblem>,
 }
 
@@ -236,10 +241,10 @@ impl Settings {
         let mut settings = Self::empty(Some(path.clone()));
         match read(&path) {
             Found::Values(values) => settings.values = values,
-            Found::Broken(reason) => match crate::files::set_aside(&path, "broken") {
+            Found::Broken(reason) => match set_aside_broken(&path) {
                 Ok(aside) => {
                     eprintln!(
-                        "typewhisper: the settings file {} is broken ({reason}); it was moved to {}, and the default settings apply",
+                        "typewhisper: the settings file {} is broken ({reason}); it was set aside as {}, and the default settings apply",
                         path.display(),
                         aside.display()
                     );
@@ -286,7 +291,7 @@ impl Settings {
             path,
             values: Map::new(),
             blocked: None,
-            touched: BTreeSet::new(),
+            touched: BTreeMap::new(),
             problem: None,
         }
     }
@@ -471,10 +476,40 @@ impl Settings {
         self.save()
     }
 
+    /// Puts back the value a key had before a change that could not be
+    /// saved, in memory only: `before` is what [`value`](Self::value) gave
+    /// before the change. The file still holds what it held, and while it
+    /// could not be read, the key no longer counts as changed, so the value
+    /// that stood in for the file's is not laid over it later.
+    pub fn undo(&mut self, key: &str, before: Option<Value>) {
+        self.put(key, before.unwrap_or(Value::Null));
+    }
+
+    /// Whether the value of `key` only stands in for one the app could not
+    /// read: the file was set aside, or cannot be read yet, and the key was
+    /// not set since. Such a value is a default, not the user's choice, so
+    /// nothing should be deleted on its account.
+    pub fn stands_in(&self, key: &str) -> bool {
+        let unknown = match self.problem {
+            Some(LoadProblem::SetAside { .. }) => true,
+            Some(LoadProblem::Unreadable { .. }) => self.blocked.is_some(),
+            None => false,
+        };
+        unknown && !self.values.contains_key(key)
+    }
+
     /// Sets one value in memory; `Null` removes it.
     fn put(&mut self, key: &str, value: Value) {
         if self.blocked.is_some() {
-            self.touched.insert(key.to_owned());
+            let before = self.values.get(key).cloned();
+            let before = self.touched.entry(key.to_owned()).or_insert(before);
+            let back = match before {
+                Some(before) => *before == value,
+                None => value.is_null(),
+            };
+            if back {
+                self.touched.remove(key);
+            }
         }
         if value.is_null() {
             self.values.remove(key);
@@ -500,7 +535,7 @@ impl Settings {
         if self.blocked.is_some() {
             match read(path) {
                 Found::Values(mut on_disk) => {
-                    for key in std::mem::take(&mut self.touched) {
+                    for key in std::mem::take(&mut self.touched).into_keys() {
                         match self.values.remove(&key) {
                             Some(value) => on_disk.insert(key, value),
                             None => on_disk.remove(&key),
@@ -516,6 +551,22 @@ impl Settings {
         let text = serde_json::to_string_pretty(&self.values)?;
         crate::files::write_private(&crate::files::link_target(path), text.as_bytes())
     }
+}
+
+/// Moves a broken settings file aside. Behind a link, the target is copied
+/// aside next to the link and emptied through it, so the link, such as one
+/// into a dotfiles folder, stays and gets the settings saved from now on.
+fn set_aside_broken(path: &Path) -> io::Result<PathBuf> {
+    let target = crate::files::link_target(path);
+    if target == path {
+        return crate::files::set_aside(path, "broken");
+    }
+    let aside = crate::files::copy_aside(&target, path, "broken")?;
+    if let Err(error) = crate::files::write_private(&target, b"{}") {
+        let _ = std::fs::remove_file(&aside);
+        return Err(error);
+    }
+    Ok(aside)
 }
 
 fn refused(path: &Path, reason: &str) -> io::Error {
@@ -965,6 +1016,110 @@ mod tests {
             std::fs::read_to_string(path.join("inside")).unwrap(),
             "keep"
         );
+    }
+
+    #[test]
+    fn an_undone_change_does_not_replace_the_file_s_value() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let folder = Folder::new("undo");
+        let path = folder.0.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"preferredAppLanguage": "de", "dictationRecoveryRetentionDays": 180}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        // As General and Recovery undo a pick that could not be saved.
+        let before = settings.value(PREFERRED_APP_LANGUAGE).cloned();
+        assert!(
+            settings
+                .set_values(vec![(PREFERRED_APP_LANGUAGE, Value::from("ja"))])
+                .is_err()
+        );
+        settings.undo(PREFERRED_APP_LANGUAGE, before);
+        let before = settings.value(DICTATION_RECOVERY_RETENTION_DAYS).cloned();
+        assert!(
+            settings
+                .set_integer(DICTATION_RECOVERY_RETENTION_DAYS, 7)
+                .is_err()
+        );
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        settings.undo(DICTATION_RECOVERY_RETENTION_DAYS, before);
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        // A change that is undone and made again still counts.
+        let before = settings.value(PRESERVE_CLIPBOARD).cloned();
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+        settings.undo(PRESERVE_CLIPBOARD, before);
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        settings.set_bool(APP_FORMATTING, false).unwrap();
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        let again = Settings::load_from(path);
+        assert_eq!(again.string(PREFERRED_APP_LANGUAGE).as_deref(), Some("de"));
+        assert_eq!(again.integer(DICTATION_RECOVERY_RETENTION_DAYS), Some(180));
+        assert!(again.bool(PRESERVE_CLIPBOARD, false));
+        assert!(!again.bool(APP_FORMATTING, true));
+    }
+
+    #[test]
+    fn a_set_aside_file_leaves_stand_ins_until_set() {
+        let folder = Folder::new("stand-in");
+        let path = folder.0.join("settings.json");
+        std::fs::write(&path, r#"{"dictationRecoveryRetentionDays": 0,}"#).unwrap();
+        let mut settings = Settings::load_from(path.clone());
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        settings
+            .set_integer(DICTATION_RECOVERY_RETENTION_DAYS, 7)
+            .unwrap();
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+
+        std::fs::write(&path, "{}").unwrap();
+        let settings = Settings::load_from(path);
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+    }
+
+    #[test]
+    fn a_broken_file_behind_a_link_keeps_the_link() {
+        let folder = Folder::new("broken-link");
+        let dotfiles = folder.0.join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let target = dotfiles.join("typewhisper.json");
+        std::fs::write(&target, r#"{"a": 1,}"#).unwrap();
+        let path = folder.0.join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        let asides = folder.asides();
+        assert_eq!(asides.len(), 1);
+        assert!(matches!(
+            settings.problem(),
+            Some(LoadProblem::SetAside { aside, .. }) if *aside == asides[0]
+        ));
+        assert_eq!(std::fs::read_to_string(&asides[0]).unwrap(), r#"{"a": 1,}"#);
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+
+        settings.set_bool(PRESERVE_CLIPBOARD, true).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_to_string(&target)
+                .unwrap()
+                .contains(PRESERVE_CLIPBOARD)
+        );
+        // The next start finds a good file and sets nothing more aside.
+        assert!(Settings::load_from(path).problem().is_none());
+        assert_eq!(folder.asides().len(), 1);
     }
 
     #[test]
