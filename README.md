@@ -26,6 +26,9 @@ that copies an image often offers it in many formats it encodes on request, such
 GTK's BMP, TIFF, ICO, WebP and JPEG copies of a screenshot; once the PNG is read,
 those are left out. A format that cannot be read in full in time is left out as a
 whole, so a restored clipboard may lack a rich format, but never holds a damaged one.
+While the dictation is on the clipboard for the paste, it carries the hint
+`x-kde-passwordManagerHint`, so that clipboard histories such as Klipper, CopyQ and
+GPaste do not keep it, as on macOS. Text copied from the app is not marked.
 
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell

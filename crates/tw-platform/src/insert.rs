@@ -375,7 +375,8 @@ impl TextInserter {
     pub async fn copy(&self, text: &str) -> Result<(), InsertError> {
         if crate::x11::is_session() {
             let text = text.to_owned();
-            return crate::x11::unblock(move || crate::x11::offer(&text))
+            // A copy is meant to stay, also in clipboard histories.
+            return crate::x11::unblock(move || crate::x11::offer(&text, false))
                 .await
                 .map(drop)
                 .map_err(InsertError::Clipboard);
@@ -531,7 +532,9 @@ async fn insert_x11(
         None
     };
     let owned = text.to_owned();
-    let offer = x11::unblock(move || x11::offer(&owned))
+    // With the setting on, clipboard managers should not keep the dictation,
+    // as on macOS and on the data-control path.
+    let offer = x11::unblock(move || x11::offer(&owned, preserve_clipboard))
         .await
         .map_err(InsertError::Clipboard)?;
     let pasted = async {
