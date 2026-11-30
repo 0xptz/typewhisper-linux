@@ -6,13 +6,13 @@ use adw::prelude::*;
 use tw_platform::i18n::tr;
 
 use crate::engine_setup::AutoUnload;
-use crate::hotkeys::CancellationBehavior;
+use crate::hotkeys::{CancellationBehavior, EscapeRoute};
 
 /// Why Esc cannot cancel, if it cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EscapeNote {
     None,
-    /// GNOME without the TypeWhisper extension.
+    /// GNOME Shell on Wayland without the TypeWhisper extension.
     NeedsExtension,
     /// The desktop bound Esc without a key.
     NoKey,
@@ -20,6 +20,45 @@ pub enum EscapeNote {
     Taken,
     /// In an X11 session, another app grabbed Esc before the app could.
     TakenByApp,
+}
+
+/// What the note on Esc depends on besides its route.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EscapeFacts {
+    /// An X11 session, where the app grabs Esc itself.
+    pub x11: bool,
+    /// The desktop runs GNOME Shell, see [`crate::hotkeys::gnome_shell`].
+    pub gnome_shell: bool,
+    /// The hotkeys are bound and not paused, so the Cancel hotkey works.
+    pub hotkeys_bound: bool,
+    /// The desktop gave the session for Esc no key, or in an X11 session
+    /// another app grabbed it.
+    pub unassigned: bool,
+    /// KDE Plasma refused Esc to KGlobalAccel.
+    pub refused: bool,
+}
+
+impl EscapeNote {
+    /// The note Advanced shows for `route`.
+    ///
+    /// Only GNOME Shell on Wayland needs the extension, and only there the
+    /// note says so, and only while the Cancel hotkey it points to is bound.
+    /// Where the hotkeys do not bind at all, for want of a session bus or a
+    /// portal, or are paused, the hotkeys' notice says why, and a second
+    /// note promising the Cancel hotkey would contradict it.
+    pub fn new(route: EscapeRoute, facts: EscapeFacts) -> Self {
+        match route {
+            EscapeRoute::None if !facts.x11 && facts.gnome_shell && facts.hotkeys_bound => {
+                EscapeNote::NeedsExtension
+            }
+            EscapeRoute::None => EscapeNote::None,
+            // The X11 grab of Esc failed: another app holds it.
+            EscapeRoute::Portal if facts.unassigned && facts.x11 => EscapeNote::TakenByApp,
+            EscapeRoute::Portal if facts.unassigned => EscapeNote::NoKey,
+            EscapeRoute::KGlobalAccel if facts.refused => EscapeNote::Taken,
+            _ => EscapeNote::None,
+        }
+    }
 }
 
 pub struct AdvancedPage {
@@ -133,5 +172,62 @@ impl AdvancedPage {
             ),
         };
         self.cancellation.set_subtitle(&format!("{note} {choices}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note(route: EscapeRoute, facts: EscapeFacts) -> EscapeNote {
+        EscapeNote::new(route, facts)
+    }
+
+    #[test]
+    fn only_gnome_shell_with_bound_hotkeys_asks_for_the_extension() {
+        let bound = EscapeFacts {
+            gnome_shell: true,
+            hotkeys_bound: true,
+            ..EscapeFacts::default()
+        };
+        assert_eq!(note(EscapeRoute::None, bound), EscapeNote::NeedsExtension);
+        // Paused, failed or without a portal: the hotkeys' notice speaks.
+        let unbound = EscapeFacts {
+            hotkeys_bound: false,
+            ..bound
+        };
+        assert_eq!(note(EscapeRoute::None, unbound), EscapeNote::None);
+        // Another Wayland desktop without a route has no portal; no
+        // extension would help there.
+        let other = EscapeFacts {
+            gnome_shell: false,
+            ..bound
+        };
+        assert_eq!(note(EscapeRoute::None, other), EscapeNote::None);
+        // X11 needs no extension.
+        let x11 = EscapeFacts { x11: true, ..bound };
+        assert_eq!(note(EscapeRoute::None, x11), EscapeNote::None);
+    }
+
+    #[test]
+    fn a_route_that_failed_says_how() {
+        let unassigned = EscapeFacts {
+            unassigned: true,
+            hotkeys_bound: true,
+            ..EscapeFacts::default()
+        };
+        assert_eq!(note(EscapeRoute::Portal, unassigned), EscapeNote::NoKey);
+        let x11 = EscapeFacts {
+            x11: true,
+            ..unassigned
+        };
+        assert_eq!(note(EscapeRoute::Portal, x11), EscapeNote::TakenByApp);
+        let refused = EscapeFacts {
+            refused: true,
+            ..EscapeFacts::default()
+        };
+        assert_eq!(note(EscapeRoute::KGlobalAccel, refused), EscapeNote::Taken);
+        assert_eq!(note(EscapeRoute::Portal, refused), EscapeNote::None);
+        assert_eq!(note(EscapeRoute::Extension, unassigned), EscapeNote::None);
     }
 }

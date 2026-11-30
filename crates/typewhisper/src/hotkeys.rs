@@ -1073,7 +1073,7 @@ pub enum EscapeRoute {
     /// session is the app's own grab of Esc, which also hears Esc while a
     /// held hotkey's grab takes every key.
     Portal,
-    /// GNOME's Wayland session without the extension, or no portal.
+    /// GNOME Shell's Wayland session without the extension, or no portal.
     None,
 }
 
@@ -1082,7 +1082,8 @@ pub enum EscapeRoute {
 pub struct EscapeMeans {
     /// An X11 session, where the app grabs the keys itself.
     pub x11: bool,
-    pub gnome: bool,
+    /// The desktop runs GNOME Shell, see [`gnome_shell`].
+    pub gnome_shell: bool,
     /// The GNOME Shell extension runs and can take Esc.
     pub extension: bool,
     /// Someone owns `org.kde.kglobalaccel` on the session bus.
@@ -1091,9 +1092,31 @@ pub struct EscapeMeans {
     pub portal: bool,
 }
 
+/// Whether `XDG_CURRENT_DESKTOP` names a GNOME Shell session. GNOME Shell
+/// stores exactly the shortcuts a session binds, per app, so a second
+/// session for Esc would make it forget the others; there Esc goes only
+/// through the extension.
+///
+/// Every GNOME Shell session lists GNOME, often after the distribution's
+/// name: `GNOME`, `ubuntu:GNOME`, `pop:GNOME`, `GNOME-Classic:GNOME`. Some
+/// desktops without GNOME Shell list GNOME as well, so that apps fall back
+/// to its settings: Budgie, GNOME Flashback and Phosh. They can get Esc
+/// from a second portal session. An unknown desktop that lists GNOME counts
+/// as GNOME Shell, since a second session would cost the hotkeys there,
+/// while the other way round costs only Esc.
+pub fn gnome_shell(desktops: &str) -> bool {
+    const NOT_SHELL: [&str; 5] = ["Budgie", "GNOME-Flashback", "Phosh", "Pantheon", "Unity"];
+    let has = |name: &str| {
+        desktops
+            .split(':')
+            .any(|d| d.trim().eq_ignore_ascii_case(name))
+    };
+    has("GNOME") && !NOT_SHELL.into_iter().any(has)
+}
+
 impl EscapeRoute {
     /// The first that works of the extension, KGlobalAccel and a portal
-    /// session. GNOME takes Esc only through the extension. An X11 session,
+    /// session. GNOME Shell takes Esc only through the extension. An X11 session,
     /// GNOME on Xorg and Plasma on X11 included, always grabs Esc itself:
     /// while a held push-to-talk key's grab is active, X sends every key to
     /// the app, so neither the extension nor KGlobalAccel would hear Esc.
@@ -1106,7 +1129,7 @@ impl EscapeRoute {
             }
         } else if means.extension {
             EscapeRoute::Extension
-        } else if means.gnome {
+        } else if means.gnome_shell {
             EscapeRoute::None
         } else if means.kglobalaccel {
             EscapeRoute::KGlobalAccel
@@ -1846,10 +1869,10 @@ mod tests {
 
     #[test]
     fn escape_goes_through_the_extension_then_kglobalaccel_then_a_portal_session() {
-        let route = |gnome, extension, kglobalaccel, portal| {
+        let route = |gnome_shell, extension, kglobalaccel, portal| {
             EscapeRoute::new(EscapeMeans {
                 x11: false,
-                gnome,
+                gnome_shell,
                 extension,
                 kglobalaccel,
                 portal,
@@ -1868,10 +1891,10 @@ mod tests {
         // The extension wins elsewhere too.
         assert_eq!(route(false, true, true, true), EscapeRoute::Extension);
         // X11 sessions grab Esc themselves, also on GNOME and KDE Plasma.
-        let x11 = |gnome, extension, kglobalaccel, portal| {
+        let x11 = |gnome_shell, extension, kglobalaccel, portal| {
             EscapeRoute::new(EscapeMeans {
                 x11: true,
-                gnome,
+                gnome_shell,
                 extension,
                 kglobalaccel,
                 portal,
@@ -1881,6 +1904,36 @@ mod tests {
         assert_eq!(x11(true, true, false, true), EscapeRoute::Portal);
         assert_eq!(x11(false, false, true, true), EscapeRoute::Portal);
         assert_eq!(x11(false, false, false, false), EscapeRoute::None);
+    }
+
+    #[test]
+    fn gnome_shell_is_told_apart_from_desktops_that_borrow_gnome() {
+        for shell in [
+            "GNOME",
+            "gnome",
+            "ubuntu:GNOME",
+            "pop:GNOME",
+            "zorin:GNOME",
+            "GNOME-Classic:GNOME",
+            "Foo:GNOME",
+        ] {
+            assert!(gnome_shell(shell), "{shell}");
+        }
+        for other in [
+            "Budgie:GNOME",
+            "budgie:gnome",
+            "GNOME-Flashback:GNOME",
+            "Phosh:GNOME",
+            "Pantheon:GNOME",
+            "Pantheon",
+            "Unity:Unity7:ubuntu",
+            "X-Cinnamon",
+            "KDE",
+            "GNOME-Classic",
+            "",
+        ] {
+            assert!(!gnome_shell(other), "{other}");
+        }
     }
 
     #[test]
