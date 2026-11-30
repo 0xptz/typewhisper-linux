@@ -30,6 +30,14 @@ While the dictation is on the clipboard for the paste, it carries the hint
 `x-kde-passwordManagerHint`, so that clipboard histories such as Klipper, CopyQ and
 GPaste do not keep it, as on macOS. Text copied from the app is not marked.
 
+In X11 sessions, content on the clipboard belongs to the app that put it there and
+goes away with it. So when the app quits while it holds the clipboard, after a copy,
+after a restore or with the dictated text left there, it hands the content to the
+desktop's clipboard manager, as GTK and Qt apps do (on Cinnamon and MATE, the
+settings daemon). Quitting in the middle of a paste with "Preserve clipboard content"
+on leaves the clipboard empty: the dictation is not meant to stay, and its previous
+content was not put back yet.
+
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell
 extension reports it on GNOME, and on KDE Plasma the app loads a small KWin script
