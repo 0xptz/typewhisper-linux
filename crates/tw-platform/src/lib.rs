@@ -43,7 +43,17 @@ pub fn config_dir() -> std::io::Result<PathBuf> {
 /// The program that runs, to start it again. A program that an update
 /// replaced while it ran is gone, and Linux names it `<path> (deleted)`; the
 /// new one is at the old path.
+///
+/// In an AppImage the program runs from a mount that is gone once it exits,
+/// so the AppImage file itself, which its runtime names in `$APPIMAGE`, is the
+/// program to start.
 pub fn executable() -> std::io::Result<PathBuf> {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from)
+        && appimage.is_absolute()
+        && appimage.is_file()
+    {
+        return Ok(appimage);
+    }
     let program = std::env::current_exe()?;
     if program.exists() {
         return Ok(program);
