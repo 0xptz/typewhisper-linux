@@ -4,6 +4,7 @@ plugin process and run one transcription over the framed protocol.
   plugin_host.py <plugin.zip> <model-dir> <wav-16k-mono>"""
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -20,12 +21,27 @@ with zipfile.ZipFile(zip_path) as zf:
     for name in zf.namelist():
         if name.startswith("/") or ".." in name.split("/"):
             sys.exit(f"unsafe path in package: {name}")
-    target = os.path.join(root, manifest["id"])
+    # The ID names the folder that is deleted and replaced, so it must be one
+    # plain folder name, as the app's plugin host requires.
+    plugin_id = manifest["id"]
+    if not isinstance(plugin_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", plugin_id):
+        sys.exit(f"unsafe plugin ID: {plugin_id!r}")
+    executable = manifest["executable"]
+    if (
+        not isinstance(executable, str)
+        or not executable
+        or executable.startswith("/")
+        or ".." in executable.split("/")
+    ):
+        sys.exit(f"unsafe executable path: {executable!r}")
+    target = os.path.join(root, plugin_id)
     shutil.rmtree(target, ignore_errors=True)
     zf.extractall(target)
-exe = os.path.join(target, manifest["executable"])
+exe = os.path.join(target, executable)
+if os.path.commonpath([os.path.realpath(exe), os.path.realpath(target)]) != os.path.realpath(target):
+    sys.exit(f"the executable leaves the plugin folder: {executable!r}")
 os.chmod(exe, 0o755)
-print("installed", manifest["id"], manifest["version"], "->", target)
+print("installed", plugin_id, manifest["version"], "->", target)
 
 proc = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 next_id = 0
