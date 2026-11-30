@@ -1,0 +1,73 @@
+(bug) Bind the hotkeys again when the desktop closes their session or loses a release
+
+RepeatFilter kept a shortcut held until its Deactivated came, for as long
+as the session ran. The portal does not promise one: the lock screen, the
+overview, a shell restart or GNOME's rebind, which ungrabs every key of
+the session, can take a held key away. The next press was then swallowed
+as a repeat, so Toggle did not stop and push-to-talk recorded on, and with
+a backend that never sends Deactivated no press counted again.
+
+An Activated more than 3 s after the last one for a shortcut now counts as
+a new press. GNOME Settings allows at most 2 s for the repeat delay and
+interval, so a held key always repeats within that. The gap is measured
+with the signals' timestamps, which a busy main loop does not stretch, and
+with the arrival time where they are 0 (KDE) or do not grow. On
+ShortcutsChanged every held shortcut is released before the change is
+handed on, so a push-to-talk recording held through a rebind ends.
+
+Any XDG_CURRENT_DESKTOP with a GNOME entry counted as GNOME Shell, which
+gets Esc only through the extension because a second portal session would
+make it forget the app's other shortcuts. Budgie 10.10 runs on labwc under
+Wayland as Budgie:GNOME, where no extension can exist, so it had no Esc
+and Advanced asked for an extension it cannot install. Budgie,
+GNOME-Flashback, Phosh, Pantheon and Unity now take the portal route;
+any other value with GNOME still counts as GNOME Shell, since a wrong
+guess there would cost the hotkeys and the other way round only Esc.
+
+Advanced also showed the note on every Wayland desktop without an Esc
+route, and while the hotkeys were paused or failed, promising a Cancel
+hotkey that did not work. It now shows only on GNOME Shell while the
+hotkeys are bound; the hotkeys' notice explains the rest, and the note
+follows binds and pauses.
+
+Asking for the GNOME Shell extension only with bound hotkeys still left
+"Without it, the Cancel hotkey still cancels." after a plain setup, where
+the desktop gives only Hybrid a key and Cancel shows "No key": no key
+cancelled a dictation, yet the note promised one. The other Esc notes made
+the same promise on X11 and KDE Plasma, where Cancel has no key by default
+either.
+
+EscapeFacts now knows whether Cancel has a key, and each note points to it
+only while the hotkeys are bound and it has one. Without it, GNOME Shell
+says to assign Cancel a key in the desktop's keyboard settings, and the
+other notes leave the Cancel hotkey out.
+
+The GlobalShortcuts portal gives its timestamps no unit, and
+xdg-desktop-portal-hyprland stamps whole seconds. RepeatFilter read every
+growing timestamp as milliseconds, so on Hyprland a release lost 5 s back
+read as 5 ms and every press for about 50 minutes passed for a repeat:
+Toggle did not stop and push-to-talk recorded on. A backend stamping
+microseconds would split a held key's repeats into presses instead.
+
+The filter now measures gaps with the timestamps only after two signals
+at least 100 ms apart grew by about as many milliseconds as passed
+between their arrival. GNOME shows that with its first repeat or
+release; until then, and on any other unit, arrival time keeps the 3 s
+window.
+
+The hotkeys' signals are matched by the portal's unique bus name. When
+xdg-desktop-portal restarted, after a crash or a package update, the new
+portal had another name and the old session was gone: no hotkey worked
+until the app was started again, and the Hotkeys page still showed them as
+set.
+
+The session now also hears the bus's NameOwnerChanged for the portal and
+the session's own Closed signal. Either one lets held keys go and ends the
+signals with Signal::Closed. The app then binds the hotkeys again as at the
+start, at most three times a minute, and shows them as failed when the
+desktop keeps closing the session. The Esc session of a running dictation
+is dropped the same way, so the next dictation opens a new one.
+
+Not tried against a real portal: this desktop (Cinnamon on X11) has no
+GlobalShortcuts portal. The stream logic has a unit test.
+

@@ -1,0 +1,10 @@
+(chore) Log one timing line per dictation
+
+The plugins return the recording's length and their decode time, and the
+model load its time, but the app dropped all of it, so a report of a
+slow dictation could not tell a slow engine from a slow paste, and every
+measurement needed scratch tools. Each dictation now logs one line with
+numbers only (audio, wait for the model, decode, stop to text, stop to
+end), and each model load its time, as the macOS app logs its latency
+unconditionally. No text, language or target app goes into it.
+

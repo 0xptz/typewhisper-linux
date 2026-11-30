@@ -1,0 +1,44 @@
+(bug) Restore the clipboard after a failed portal paste and run pastes one at a time
+
+On the portal path a failed key press returned before the restore, so the
+previous clipboard, an image say, was lost when the user stopped sharing
+during a paste. It now comes back as on the X11 and data-control paths. On
+all three paths a restore that fails after the text was pasted is only
+logged: reporting it as a failed insertion made the user paste twice.
+
+The restored content went into the desktop's pipe with a blocking write of
+up to 32 MiB on the GTK main loop, which froze the app while the desktop
+drained it. Writes are now non-blocking and given up after 5 s, and the
+restore and copy waits no longer cut a large type short while it is still
+being written.
+
+Copy-last, a dictation's paste and the setup's approval could run at the
+same time. Each portal session uses up the one-time restore token, so a
+second session showed the dialog again or deleted the token, and the
+unfiltered clipboard signals made each session answer the other's
+transfers. TextInserter now runs its calls one after another, which also
+keeps a copy from being overwritten by a paste's restore.
+
+Mutter hands the pipe's read end to the requesting client as soon as
+SelectionWrite returns, and SelectionWriteDone ignores its success flag.
+Capping a write by the time left in the restore's wait could therefore
+leave a reader with the first pipe buffer of a large type, such as a
+truncated PNG, as the restored clipboard.
+
+A write now starts only while the wait still runs its own time, so it
+always has the full WRITE_TIMEOUT and ends before the wait gives up. A
+later request, or one for a type that is not offered, is answered
+without asking for a pipe: Mutter then cancels the transfer when the
+selection or the session ends, and the reader gets an error instead of
+part of the data.
+
+When a key event through the RemoteDesktop portal failed after Ctrl or
+Shift went down, press() returned at once and the modifiers stayed held for
+the user. The keys that went down now come up again, last pressed first,
+before the error is returned; the X11 path already did this.
+
+When the user turns the desktop's dialog down, or the desktop refuses the
+restore token, the token file is removed: it is spent or no longer good, and
+keeping it made the app count keyboard access as granted. A broken
+connection leaves the token alone.
+

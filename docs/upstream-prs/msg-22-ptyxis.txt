@@ -1,0 +1,6 @@
+(bug) Recognize Ptyxis from Flathub as a terminal
+
+Flathub ships Ptyxis as app.devsuite.Ptyxis, distributions as
+org.gnome.Ptyxis. On a desktop that reports the app ID rather than an
+AT-SPI terminal role, the Flathub build got Ctrl+V and pasted nothing.
+

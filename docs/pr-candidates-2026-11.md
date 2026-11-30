@@ -57,7 +57,7 @@ Nineteen more, done the same way on 2026-11-30 from upstream `main` at `7c52d44`
 
 The first fourteen branches were rebased on `7c52d44` afterwards, without conflicts; their catalogs still pass the check, and they were not built again, as #53 changed four lines of `main.rs` and no other program code.
 
-Left out for good reason: 1.1, 1.2 and 1.3 are done by the other session (`769a13d`, `c25131e`), as is 6.5 (`fe8c340`). 4.1, 4.2, 7.6, 8.5, 9.3 and 10.5 need the maintainer's word first. 4.5, 6.4 and 10.6 rest on assumptions that were not checked. 6.3 lies in the other session's rework of the plugin host. 3.4 is disputed between two readings. 2.1, 2.4 and 2.6 are in files the other session was working on.
+Left out for good reason: 1.1 and 1.2 are in `pr/12-portal-paste`, 1.3 in `pr/22-ptyxis`, 2.1 in `pr/16-portal-hotkeys` and 6.5 in `pr/18-parakeet-threads`, all from the other session's series (see upstream-prs-2026-11.md). 4.1, 4.2, 7.6, 8.5, 9.3 and 10.5 need the maintainer's word first. 4.5, 6.4 and 10.6 rest on assumptions that were not checked. 6.3 lies in the other session's rework of the plugin host. 3.4 is disputed between two readings. 2.4 and 2.6 are in files the other session was working on.
 
 ## Who works where
 
@@ -78,7 +78,7 @@ Only one pull request of a first-time contributor may be open (`.github/workflow
 2. Then the small fixes, a few at a time, as they are quick to review and independent of the stack and of each other: `fix/release-pipefail`, `fix/unpack-disk-error`, `fix/rate-limit-detail`, `fix/copy-last-indicator`, `fix/paste-last-restart`, `fix/preroll-forget`, `fix/focus-search-limit`, `fix/reap-plugin`, `fix/error-null`.
 3. `pr/02-x11-paste-hotkeys` beside them, as the X11 path is what the maintainer invited, and `pr/03` to `pr/06` one after the other behind it.
 4. `fix/mic-failure` after a run with a real microphone, `fix/one-model-found` with its screenshot, `fix/german-terms`, and `fix/resume-empty-list` and `fix/po-visible` with a sentence that asks whether the behaviour is wanted.
-5. `pr/07-appimage` to `pr/11-docs`, with what `fix-existing-bugs` has by then worked into `pr/09` and `pr/10`.
+5. `pr/07-appimage` to `pr/10-settings`, then `pr/11` to `pr/22` from the other session's series, and `pr/23-docs` last.
 
 The fixes that touch `app.rs`, `hotkeys.rs` or `po/` and the stack change the same files, so whichever is merged later is rebased: regenerate `po/` with `tools/po.sh`, never merge it by hand.
 

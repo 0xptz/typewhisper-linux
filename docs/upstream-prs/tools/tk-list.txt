@@ -1,0 +1,29 @@
+028d0aa Accept shell bridge calls only from the extension and KWin
+9cb3610 Answer malformed tray calls with InvalidArgs
+371198e Keep a negative dbusmenu depth from overflowing
+9eeb488 Restore the clipboard after a failed paste and run pastes one at a time
+e246f66 Decline late clipboard requests instead of writing them in part
+172154e Stop a plugin together with every process it started
+a397b82 Skip plugins whose ID is no folder name, and put pre-releases first
+4c05c3b Open a Realtime session within the host's time limit
+50158a5 Close a Realtime session that is given up on at once
+fe87671 Keep the watchdog from signalling a reaped plugin's group
+5406734 Load the KWin script into every KWin that owns its name
+b88f289 Keep a KWin script that timed out from passing for a leftover
+f832a48 Wait until KWin dropped an unloaded script, and trust KWin off Plasma
+e707643 Let a held portal shortcut go when its release is lost
+7d72b14 Ask for the extension only on GNOME Shell with bound hotkeys
+cec7a28 Point Advanced to the Cancel hotkey only while it has a key
+cecf035 Trust portal timestamps only once they count milliseconds
+5ceea35 Keep custom and theme sounds inside their folders
+df0467d Bound the Parakeet thread count like whisper.cpp's
+aab088d Check the test plugin host's manifest and keep feed_mic from blocking
+be8978c Give every test target its own window and keep feed_mic's pipe small
+811c0a4 Log one timing line per dictation
+e8690a7 End X11 pastes once the app in front fetched the text
+32d1b77 Count X11 paste fetches only from the V key on
+f75a452 Refuse lists built on settings the app could not read
+4ad57be Start plugins with SIGTTOU ignored
+03969bc Let go of the paste keys when a portal paste fails midway
+7c33b63 Recognize Ptyxis from Flathub as a terminal
+bfbce22 Bind the hotkeys again when the desktop closes their session

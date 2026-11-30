@@ -1,0 +1,31 @@
+(bug) Open a Realtime session within the host's time limit
+
+The plugin's comment promised that its steps stay below the host's limit
+of 30 seconds plus the audio length, but they added up to more: a name
+lookup without any timeout, 5 seconds per resolved address, a 10 second
+timeout that started again with every read of the TLS and WebSocket
+handshakes, so a server sending a byte at a time never timed out, a
+fresh 10 seconds for the acknowledgement and 10 seconds plus the audio
+for the final transcript. A slow server got the plugin killed with a
+generic timeout instead of the plugin's own message.
+
+Opening now has one deadline of 12 seconds for all of it: the lookup
+runs on a thread of its own, each connection attempt gets at most what
+is left, and a small wrapper under the WebSocket sets every read and
+write to the time left. After the acknowledgement a write may block 5
+seconds. The host's base time is now a shared constant in the protocol
+crate, and the Realtime and batch budgets are checked against it at
+compile time, so the two sides cannot drift apart again.
+
+When finish() timed out, dropping the session only closed the command
+channel. The session thread still received every queued audio chunk
+before it saw the channel closed, and the host sends the whole recording
+right after transcription.begin, so on a slow uplink the drop waited
+minutes while the rest was uploaded. WRITE_STALL bounds only a write
+that makes no progress at all. The host then stopped the plugin with a
+generic timeout instead of the plugin's own message.
+
+The session now keeps a clone of its TCP connection and shuts it down
+before joining the thread, so every send, also one under way, fails at
+once and the thread ends without sending the queued audio.
+

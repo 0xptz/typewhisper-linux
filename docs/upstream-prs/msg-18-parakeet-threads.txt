@@ -1,0 +1,6 @@
+(bug) Bound the Parakeet thread count like whisper.cpp's
+
+The thread count of transcription.loadModel went to sherpa-onnx after a
+silent cast to i32, so a negative or huge value from the host reached
+the library as is. Clamp it to 1..=64, as the whisper.cpp plugin does.
+

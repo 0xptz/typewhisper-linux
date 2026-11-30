@@ -1,0 +1,17 @@
+(bug) Keep custom and theme sounds inside their folders
+
+The sound choices are saved under the macOS keys and may be synced from
+another computer, but playback joined their names to the folder
+unchecked: `custom:../x.wav` or an absolute name played any file the
+app could read, and `system:../x` found audio outside the sound
+themes. A custom sound now plays only if it is a name the list could
+offer, one visible file name of a type the app plays, and a theme
+sound name must be one visible file name; anything else plays nothing
+and is reported once. The saved value itself is left as it is, so it
+still round-trips to the other apps.
+
+The list, the import and the playback share one check, so a hidden
+file can no longer be imported and then never shown or played: its
+leading dots are dropped, which also keeps an import from colliding
+with the `.import-` staging files.
+

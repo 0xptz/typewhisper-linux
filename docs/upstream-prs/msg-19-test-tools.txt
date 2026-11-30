@@ -1,0 +1,23 @@
+(chore) Check the test plugin host's manifest and give every test target its own window
+
+plugin_host.py deleted and replaced the folder the manifest's ID named
+and ran the executable it named, checking only the zip's entry names.
+An ID such as `..` or `/` removed a tree outside the plugin folder. The
+ID must now be one plain folder name and the executable must stay in
+the plugin's folder, as the app's plugin host requires.
+
+feed_mic.py opened the microphone FIFO for writing only, which waits
+for a reader that PipeWire's pipe source does not always hold, so it
+could hang before playing anything. It now opens the FIFO read-write
+and without blocking, and drops a chunk the pipe has no room for.
+
+target_app.py used a fixed application ID with the default flags, so a
+second start only activated the running instance: the new window logged
+to the first instance's file and the new log stayed empty, which made a
+paste that had worked look lost. It now runs NON_UNIQUE.
+
+feed_mic.py left the FIFO at its 64 KiB default, two seconds of audio.
+While nothing reads the pipe source, sound piled up there and reached
+the next recording late, which moved the speech within it. The pipe now
+holds one page, about 128 ms.
+

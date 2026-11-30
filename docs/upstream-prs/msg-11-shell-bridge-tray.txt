@@ -1,0 +1,38 @@
+(bug) Accept shell bridge calls only from the extension and KWin, and refuse malformed tray calls
+
+Any program on the session bus could call the bridge's methods: start a
+dictation or quit through ActivateMenuItem, take Esc away with Features,
+and fake the focused window with FocusChanged. The focused window decides
+where a dictation is pasted and whether the paste lock allows it, so a
+spoofer could defeat the lock. This also worked on desktops where no
+extension runs at all.
+
+The extension's methods now come only from the current owner of
+com.typewhisper.TypeWhisper.ShellExtension, and WindowActivated only from
+KWin's unique name; everyone else gets AccessDenied. The extension owns
+its name without allowing replacement, and a Flatpak sees its own
+namespace, whereas GNOME Shell's own name is replaceable and hidden from
+the sandbox. Features may still come before the app learned the owner,
+but counts only for the owner, as before. GetMenu stays open, as
+MenuChanged and the tray show the same menu to everyone.
+
+The focus report now carries its sender and counts only while that
+sender is still trusted, which replaces the manual clears when the
+extension or KWin goes. The extension falls back to FocusChanged only
+when the app does not know FocusChangedWithId, not on a refusal.
+
+A call to the tray item or its menu with the wrong arguments made
+answer() return early, so the caller got no reply and waited for its
+timeout (25 s for GDBus and Qt) while the app logged a line per call.
+Such calls now get org.freedesktop.DBus.Error.InvalidArgs at once, and
+Properties.Set gets PropertyReadOnly instead of UnknownMethod.
+
+The item keeps answering every peer: the StatusNotifierItem protocol
+names no host, and the host that shows the icon is often not the
+watcher, so the caller cannot be pinned.
+
+GetLayout passed depth - 1 down to each submenu, which overflows for
+i32::MIN: a debug build panicked inside the tray's future, and a release
+build only got all levels because the value wrapped. Any negative depth
+now stays -1, which means all levels.
+

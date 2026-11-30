@@ -1,0 +1,44 @@
+(perf) End X11 pastes once the app in front fetched the text
+
+After the paste keys, insert_x11 slept the full 400 ms PASTE_GRACE
+before it even looked at the fetch counter, although the app in front
+has usually fetched the text within tens of milliseconds. Every
+dictation therefore ended about half a second after its text arrived,
+and a hotkey pressed in that time was refused with "Still working on
+the last dictation."
+
+X11Fetch now follows the counter every 10 ms from the moment the keys
+are in. Without "Preserve clipboard content" the first fetch by the
+focused client ends the paste. With it, the previous content comes back
+once 150 ms (RESTORE_QUIET, as on the portal path and as macOS waits
+after a verified paste) passed without another fetch, so an app that
+reads a second type still gets the dictation; later fetches put that
+off only up to PASTE_GRACE after the keys, and the first always gets
+its full 150 ms. The no-fetch deadline and the rule that another
+clipboard owner counts only after PASTE_GRACE are unchanged.
+press_paste also no longer sleeps KEY_GAP after the last release,
+since a round trip follows it.
+
+Measured on Mint 22.3 Cinnamon (X11, VM) with Parakeet and the
+dictation harness, from the clipboard offer to the end of the dictation
+(success sound):
+- Preserve off: 483 and 533 ms before, 70-105 ms after (4 runs)
+- Preserve on: 215-251 ms after (8 runs), the text always in the target
+  before the old content came back
+Stop key to end of dictation, Preserve off: 1088 and 1357 ms before,
+621-773 ms after.
+
+With "Preserve clipboard content" on, X11Fetch took its baseline from
+watch_focus(), before press_paste spent about 100 ms on its keys. An app
+in front that reads the new clipboard content as soon as the owner
+changes, as Qt and other apps do to update their Paste action, then
+passed for the paste at 0 ms, and the previous content could come back
+150 ms after the keys, before a slow app fetched for Ctrl+V. That app
+would paste the old content while the dictation counted as inserted.
+
+press_paste now returns the fetch count as it stood right before V went
+down, and X11Fetch counts from there; watch_focus() no longer returns a
+count. A PASTE_GRACE floor unless a fetch came after the keys was not
+taken: fast apps fetch while V and Ctrl go up, so it would bring back
+the 400 ms wait for nearly every paste with Preserve on.
+

@@ -1,0 +1,53 @@
+(bug) Stop a plugin together with every process it started
+
+The watchdog killed only the plugin process and relied on that closing
+its pipes. A plugin executable that is a wrapper script and starts the
+engine without exec leaves the engine holding the output, so the read
+the watchdog meant to end stayed blocked until the engine exited by
+itself, and the timeout never reached the caller. Helpers a plugin
+forked also outlived it, and the app.
+
+Plugins now start in a process group of their own, and the watchdog and
+the shutdown kill the whole group. The shutdown checks for the exit
+without reaping, so the group's ID cannot be reused before the kill.
+Signalling the group goes through rustix, which is already in the tree.
+
+The plugin ID names the plugin's data folder, which the app creates and,
+since plugins can be uninstalled, also removes. An ID such as "../x" or
+"/home" made that a folder outside plugin-data. discover() now skips such
+a manifest with a log line, and plugin_data_path refuses the ID as well.
+IDs are 1 to 128 letters, digits, dots, hyphens and underscores, starting
+and ending with a letter or digit.
+
+compare_versions read "1.0.0-beta.2" as 1.0.0.2, newer than 1.0.0; a
+pre-release now comes before its release, as in Semantic Versioning, and
+build metadata after + is ignored.
+
+This is what is left of "Skip plugins that cannot run here, and say why"
+on the older base: upstream now lists plugins that need a newer app or
+another processor itself (Incompatible).
+
+PluginProcess::drop arms the watchdog for the 500 ms shutdown grace and
+then holds the child's lock for at least as long while it waits for the
+plugin to exit, so the deadline usually passed during that wait. The
+watchdog then blocked on the lock, and got it only after drop had
+reaped the plugin, and sent SIGKILL to a process group whose ID was
+free again and could belong to the next plugin, which the host starts
+right away in a group of its own.
+
+The child is now kept as an Option and taken out under the lock before
+drop waits for and reaps it, so a watchdog that fires late finds
+nothing to kill. The tests that reap the plugin themselves take it out
+the same way.
+
+Plugins run in their own process group, so when the app runs in a
+terminal they are in its background, while their stderr still goes to
+it. With `stty tostop`, a plugin's first log line, such as Parakeet's
+while it loads the model, stopped it with SIGTTOU; the load then ran
+into the watchdog, and every restart did the same.
+
+The child now ignores SIGTTOU before exec. An ignored signal stays
+ignored across exec, and a background write then goes through. The
+Flatpak is not affected, as bwrap gives the app a session without a
+terminal, but a native run is.
+

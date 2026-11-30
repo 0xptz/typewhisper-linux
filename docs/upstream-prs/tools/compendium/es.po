@@ -4,7 +4,8 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: typewhisper\n"
-"Report-Msgid-Bugs-To: https://github.com/TypeWhisper/typewhisper-linux/issues\n"
+"Report-Msgid-Bugs-To: https://github.com/TypeWhisper/typewhisper-linux/"
+"issues\n"
 "Language: es\n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -48,12 +49,19 @@ msgid "The desktop refused the insertion: {error}"
 msgstr "El escritorio rechazó la inserción: {error}"
 
 #: crates/tw-platform/src/insert.rs
-msgid "TypeWhisper may not type. Allow remote interaction in the desktop's dialog."
-msgstr "TypeWhisper no tiene permiso para escribir. Permite la interacción remota en el diálogo del escritorio."
+msgid ""
+"TypeWhisper may not type. Allow remote interaction in the desktop's dialog."
+msgstr ""
+"TypeWhisper no tiene permiso para escribir. Permite la interacción remota en "
+"el diálogo del escritorio."
 
 #: crates/tw-platform/src/insert.rs
-msgid "TypeWhisper may not use the clipboard. Allow clipboard access in the desktop's dialog."
-msgstr "TypeWhisper no tiene permiso para usar el portapapeles. Permite el acceso al portapapeles en el diálogo del escritorio."
+msgid ""
+"TypeWhisper may not use the clipboard. Allow clipboard access in the "
+"desktop's dialog."
+msgstr ""
+"TypeWhisper no tiene permiso para usar el portapapeles. Permite el acceso al "
+"portapapeles en el diálogo del escritorio."
 
 #: crates/tw-platform/src/keys.rs
 msgid "Space"
@@ -148,8 +156,12 @@ msgid "This key can't be used in a shortcut. Choose another key."
 msgstr "Esta tecla no se puede usar en un atajo. Elige otra tecla."
 
 #: crates/tw-platform/src/keys.rs
-msgid "Use Ctrl, Alt or Super with this key. Function keys, Insert, Pause and media keys also work alone."
-msgstr "Usa Ctrl, Alt o Super con esta tecla. Las teclas de función, Insert, Pausa y las teclas multimedia también funcionan solas."
+msgid ""
+"Use Ctrl, Alt or Super with this key. Function keys, Insert, Pause and media "
+"keys also work alone."
+msgstr ""
+"Usa Ctrl, Alt o Super con esta tecla. Las teclas de función, Insert, Pausa y "
+"las teclas multimedia también funcionan solas."
 
 #: crates/tw-platform/src/keys.rs
 msgid "This combination is reserved."
@@ -157,8 +169,12 @@ msgstr "Esta combinación está reservada."
 
 #. Leave {file} as it is.
 #: crates/tw-platform/src/settings.rs
-msgid "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting."
-msgstr "{file} se leyó solo después de iniciar TypeWhisper; reinicia TypeWhisper para cambiar este ajuste."
+msgid ""
+"{file} was read only after TypeWhisper started; restart TypeWhisper to "
+"change this setting."
+msgstr ""
+"{file} se leyó solo después de iniciar TypeWhisper; reinicia TypeWhisper "
+"para cambiar este ajuste."
 
 #. Leave {error} as it is.
 #: crates/tw-platform/src/settings.rs
@@ -171,6 +187,7 @@ msgid "{file} could not be read ({error}), so it is not replaced."
 msgstr "No se pudo leer {file} ({error}), así que no se reemplaza."
 
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs
+#: crates/typewhisper/src/catalog/job.rs
 msgid "Cancelled"
 msgstr "Cancelado"
 
@@ -182,8 +199,152 @@ msgstr "Ctrl"
 msgid "Shift"
 msgstr "Mayús"
 
+#: crates/typewhisper/src/app/discover.rs
+msgid "The catalog's address must start with https:// or file://."
+msgstr "La dirección del catálogo debe empezar por https:// o file://."
+
+#. Leave {status} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "The server answered with error {status}."
+msgstr "El servidor respondió con el error {status}."
+
 #. Leave {error} as it is.
-#: crates/typewhisper/src/app/feedback.rs crates/typewhisper/src/app/general.rs crates/typewhisper/src/app/microphone.rs crates/typewhisper/src/app/preroll.rs crates/typewhisper/src/app.rs crates/typewhisper/src/server_profiles.rs
+#: crates/typewhisper/src/app/discover.rs
+msgid "The catalog is damaged: {error}"
+msgstr "El catálogo está dañado: {error}"
+
+#: crates/typewhisper/src/app/discover.rs
+#: crates/typewhisper/src/pages/discover.rs
+msgid "1 update"
+msgstr "1 actualización"
+
+#. Leave {count} as it is.
+#: crates/typewhisper/src/app/discover.rs
+#: crates/typewhisper/src/pages/discover.rs
+msgid "{count} updates"
+msgstr "{count} actualizaciones"
+
+#. Leave {version} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "Version {version} is available."
+msgstr "La versión {version} está disponible."
+
+#. Leave {date} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid ""
+"Showing the plugin list from {date}. TypeWhisper could not reach the catalog."
+msgstr ""
+"Se muestra la lista de plugins del {date}. TypeWhisper no pudo acceder al "
+"catálogo."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Plugins install through GNOME Software and update with TypeWhisper."
+msgstr ""
+"Los plugins se instalan con GNOME Software y se actualizan con TypeWhisper."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Plugins install through Discover and update with TypeWhisper."
+msgstr "Los plugins se instalan con Discover y se actualizan con TypeWhisper."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid ""
+"Plugins install through GNOME Software or Discover and update with "
+"TypeWhisper."
+msgstr ""
+"Los plugins se instalan con GNOME Software o Discover y se actualizan con "
+"TypeWhisper."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Install plugins with your package manager."
+msgstr "Instala los plugins con tu gestor de paquetes."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "On Arch Linux, plugins come from the AUR."
+msgstr "En Arch Linux, los plugins vienen del AUR."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "TypeWhisper has no plugin packages for this system."
+msgstr "TypeWhisper no tiene paquetes de plugins para este sistema."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Not available as Flatpak"
+msgstr "No disponible como Flatpak"
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Not available in the AUR"
+msgstr "No disponible en el AUR"
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Not available as a package"
+msgstr "No disponible como paquete"
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "%b %-d, %Y"
+msgstr "%d/%m/%Y"
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "Install {plugin}"
+msgstr "Instalar {plugin}"
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Run this in a terminal, then restart TypeWhisper."
+msgstr "Ejecuta esto en una terminal y luego reinicia TypeWhisper."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "Update {plugin}"
+msgstr "Actualizar {plugin}"
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "Uninstall {plugin}"
+msgstr "Desinstalar {plugin}"
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "In Discover, open Add-ons and install {plugin}."
+msgstr "En Discover, abre Complementos e instala {plugin}."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/discover.rs
+msgid "In Discover, open Add-ons to find {plugin}."
+msgstr "En Discover, abre Complementos para encontrar {plugin}."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid ""
+"GNOME Software or Discover could not open the add-on. Run this in a terminal "
+"instead, then restart TypeWhisper."
+msgstr ""
+"GNOME Software o Discover no pudo abrir el complemento. Ejecuta esto en una "
+"terminal y luego reinicia TypeWhisper."
+
+#: crates/typewhisper/src/app/discover.rs crates/typewhisper/src/review.rs
+msgid "Close"
+msgstr "Cerrar"
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Copy"
+msgstr "Copiar"
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Command copied."
+msgstr "Comando copiado."
+
+#: crates/typewhisper/src/app/discover.rs
+msgid "Restart TypeWhisper once the dictation is done."
+msgstr "Reinicia TypeWhisper cuando termine el dictado."
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app/discover.rs crates/typewhisper/src/app/general.rs
+msgid "TypeWhisper could not restart: {error}"
+msgstr "No se pudo reiniciar TypeWhisper: {error}"
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app/feedback.rs crates/typewhisper/src/app/general.rs
+#: crates/typewhisper/src/app/microphone.rs
+#: crates/typewhisper/src/app/preroll.rs crates/typewhisper/src/app.rs
+#: crates/typewhisper/src/server_profiles.rs
 msgid "The setting could not be saved: {error}"
 msgstr "No se pudo guardar el ajuste: {error}"
 
@@ -209,14 +370,18 @@ msgid "The sound could not be added: {error}"
 msgstr "No se pudo agregar el sonido: {error}"
 
 #: crates/typewhisper/src/app/general.rs
-msgid "TypeWhisper starts when you log in, so the dictation hotkeys work right away."
-msgstr "TypeWhisper se abre al iniciar sesión para que los atajos de dictado funcionen de inmediato."
+msgid ""
+"TypeWhisper starts when you log in, so the dictation hotkeys work right away."
+msgstr ""
+"TypeWhisper se abre al iniciar sesión para que los atajos de dictado "
+"funcionen de inmediato."
 
 #: crates/typewhisper/src/app/general.rs
 msgid "Restart Required"
 msgstr "Es necesario reiniciar"
 
-#: crates/typewhisper/src/app/general.rs crates/typewhisper/src/pages/general.rs
+#: crates/typewhisper/src/app/general.rs
+#: crates/typewhisper/src/pages/general.rs
 msgid "The language change will take effect after restarting TypeWhisper."
 msgstr "El cambio de idioma se aplicará después de reiniciar TypeWhisper."
 
@@ -230,11 +395,6 @@ msgstr "Reiniciar ahora"
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app/general.rs
-msgid "TypeWhisper could not restart: {error}"
-msgstr "No se pudo reiniciar TypeWhisper: {error}"
-
-#. Leave {error} as it is.
-#: crates/typewhisper/src/app/general.rs
 msgid "Launch at Login could not be changed: {error}"
 msgstr "No se pudo cambiar «Abrir al iniciar sesión»: {error}"
 
@@ -243,8 +403,87 @@ msgid "The desktop did not allow TypeWhisper to start at login."
 msgstr "El escritorio no permitió que TypeWhisper se abra al iniciar sesión."
 
 #: crates/typewhisper/src/app/general.rs
-msgid "The desktop did not allow the change, so TypeWhisper still starts at login. Remove it in the desktop's autostart or background app settings."
-msgstr "El escritorio no permitió el cambio, así que TypeWhisper se sigue abriendo al iniciar sesión. Quítalo en los ajustes de inicio automático o de apps en segundo plano del escritorio."
+msgid ""
+"The desktop did not allow the change, so TypeWhisper still starts at login. "
+"Remove it in the desktop's autostart or background app settings."
+msgstr ""
+"El escritorio no permitió el cambio, así que TypeWhisper se sigue abriendo "
+"al iniciar sesión. Quítalo en los ajustes de inicio automático o de apps en "
+"segundo plano del escritorio."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is being installed. Try again once that is done."
+msgstr "{plugin} se está instalando. Vuelve a intentarlo cuando termine."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "Cancel the download of {plugin} first."
+msgstr "Cancela primero la descarga de {plugin}."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is still being uninstalled."
+msgstr "{plugin} todavía se está desinstalando."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is installed again, so its data stays."
+msgstr "{plugin} vuelve a estar instalado, así que sus datos se conservan."
+
+#: crates/typewhisper/src/app/installer.rs
+msgid "The plugin folder cannot be found."
+msgstr "No se encuentra la carpeta de plugins."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} could not be uninstalled."
+msgstr "No se pudo desinstalar {plugin}."
+
+#. Leave {error} and {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} could not be uninstalled: {error}"
+msgstr "No se pudo desinstalar {plugin}: {error}"
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "The data of {plugin} is removed."
+msgstr "Se han quitado los datos de {plugin}."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is uninstalled."
+msgstr "{plugin} se ha desinstalado."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "Some of the data of {plugin} could not be removed."
+msgstr "No se pudieron quitar algunos datos de {plugin}."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is uninstalled, but some of its data could not be removed."
+msgstr ""
+"{plugin} se ha desinstalado, pero no se pudieron quitar algunos de sus datos."
+
+#: crates/typewhisper/src/app/installer.rs
+#: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/pages/job.rs
+msgid "Retry"
+msgstr "Reintentar"
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is updated."
+msgstr "{plugin} se ha actualizado."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app/installer.rs
+msgid "{plugin} is installed."
+msgstr "{plugin} se ha instalado."
+
+#: crates/typewhisper/src/app/installer.rs
+msgid "Open"
+msgstr "Abrir"
 
 #: crates/typewhisper/src/app/microphone.rs
 msgid "Microphone disconnected"
@@ -260,11 +499,15 @@ msgid "Microphone disconnected. Falling back to system default."
 msgstr "Micrófono desconectado. Se usará el predeterminado del sistema."
 
 #. Leave {microphone} as it is.
-#: crates/typewhisper/src/app/microphone.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/app/microphone.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "System Default ({microphone})"
 msgstr "Predeterminado del sistema ({microphone})"
 
-#: crates/typewhisper/src/app/microphone.rs crates/typewhisper/src/pages/general.rs crates/typewhisper/src/pages/microphone.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/app/microphone.rs
+#: crates/typewhisper/src/pages/general.rs
+#: crates/typewhisper/src/pages/microphone.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "System Default"
 msgstr "Predeterminado del sistema"
 
@@ -311,7 +554,9 @@ msgstr "Cargando modelo…"
 
 #: crates/typewhisper/src/app.rs
 msgid "This server profile still needs a server URL and a transcription model."
-msgstr "Este perfil de servidor todavía necesita una URL del servidor y un modelo de transcripción."
+msgstr ""
+"Este perfil de servidor todavía necesita una URL del servidor y un modelo de "
+"transcripción."
 
 #: crates/typewhisper/src/app.rs crates/typewhisper/src/cloud.rs
 msgid "An API key is required for transcription."
@@ -334,11 +579,13 @@ msgstr "Sin conexión con el escritorio"
 msgid "Recording"
 msgstr "Grabación"
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/pages/recovery.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/pages/recovery.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "Transcribing…"
 msgstr "Transcribiendo…"
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "Dictation hotkeys paused"
 msgstr "Atajos de dictado en pausa"
 
@@ -360,13 +607,15 @@ msgstr "Sin atajo de teclado"
 
 #: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs
 msgid "A hotkey still needs to be set before dictation can start."
-msgstr "Todavía hay que configurar un atajo de teclado para poder empezar a dictar."
+msgstr ""
+"Todavía hay que configurar un atajo de teclado para poder empezar a dictar."
 
 #: crates/typewhisper/src/app.rs crates/typewhisper/src/status_menu.rs
 msgid "Downloading model…"
 msgstr "Descargando el modelo…"
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/engine_setup.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/engine_setup.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "No model loaded"
 msgstr "Ningún modelo cargado"
 
@@ -375,8 +624,11 @@ msgid "A speech model still needs to be downloaded before dictation can run."
 msgstr "Todavía hay que descargar un modelo de voz para poder dictar."
 
 #: crates/typewhisper/src/app.rs
-msgid "The speech model stopped unexpectedly. Restart it on the Dictation page."
-msgstr "El modelo de voz se detuvo de forma inesperada. Reinícialo en la página Dictado."
+msgid ""
+"The speech model stopped unexpectedly. Restart it on the Dictation page."
+msgstr ""
+"El modelo de voz se detuvo de forma inesperada. Reinícialo en la página "
+"Dictado."
 
 #: crates/typewhisper/src/app.rs
 msgid "No server set up"
@@ -384,8 +636,12 @@ msgstr "Ningún servidor configurado"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/app.rs
-msgid "A server profile still needs to be set up on the {engine} page before dictation can run."
-msgstr "Todavía hay que configurar un perfil de servidor en la página {engine} para poder dictar."
+msgid ""
+"A server profile still needs to be set up on the {engine} page before "
+"dictation can run."
+msgstr ""
+"Todavía hay que configurar un perfil de servidor en la página {engine} para "
+"poder dictar."
 
 #: crates/typewhisper/src/app.rs
 msgid "API key required"
@@ -393,8 +649,12 @@ msgstr "Se requiere una clave de API"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/app.rs
-msgid "An API key still needs to be entered on the {engine} page before dictation can run."
-msgstr "Todavía hay que introducir una clave de API en la página {engine} para poder dictar."
+msgid ""
+"An API key still needs to be entered on the {engine} page before dictation "
+"can run."
+msgstr ""
+"Todavía hay que introducir una clave de API en la página {engine} para poder "
+"dictar."
 
 #. Leave {key} as it is.
 #: crates/typewhisper/src/app.rs
@@ -417,13 +677,63 @@ msgstr "No hay transcripciones recientes"
 msgid "Inserted"
 msgstr "Insertado"
 
+#. Leave {engine} and {plugin} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "{plugin} is your dictation engine. Dictation switches to {engine}."
+msgstr "{plugin} es tu motor de dictado. El dictado pasará a usar {engine}."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app.rs
+msgid ""
+"{plugin} is your dictation engine, and no other engine is enabled. You "
+"cannot dictate until you enable one."
+msgstr ""
+"{plugin} es tu motor de dictado y no hay ningún otro motor activado. No "
+"podrás dictar hasta que actives uno."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Disable {plugin}?"
+msgstr "¿Desactivar {plugin}?"
+
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs
+#: crates/typewhisper/src/key_recorder.rs crates/typewhisper/src/pages/job.rs
+#: crates/typewhisper/src/server_profiles.rs
+msgid "Cancel"
+msgstr "Cancelar"
+
+#: crates/typewhisper/src/app.rs
+msgid "Disable"
+msgstr "Desactivar"
+
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/pages/plugin.rs
+msgid "Removes the plugin from this computer."
+msgstr "Quita el plugin de este ordenador."
+
+#: crates/typewhisper/src/app.rs
+msgid "Also remove downloaded models, settings and API key"
+msgstr "Quitar también los modelos descargados, los ajustes y la clave de API"
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Uninstall {plugin}?"
+msgstr "¿Desinstalar {plugin}?"
+
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/pages/plugin.rs
+msgid "Uninstall"
+msgstr "Desinstalar"
+
 #: crates/typewhisper/src/app.rs
 msgid "Servers"
 msgstr "Servidores"
 
 #: crates/typewhisper/src/app.rs
-msgid "Servers with OpenAI's API, such as LM Studio, Ollama, vLLM or a cloud service. Each profile has its own URL, API key and models."
-msgstr "Servidores con la API de OpenAI, como LM Studio, Ollama, vLLM o un servicio en la nube. Cada perfil tiene su propia URL, clave de API y modelos."
+msgid ""
+"Servers with OpenAI's API, such as LM Studio, Ollama, vLLM or a cloud "
+"service. Each profile has its own URL, API key and models."
+msgstr ""
+"Servidores con la API de OpenAI, como LM Studio, Ollama, vLLM o un servicio "
+"en la nube. Cada perfil tiene su propia URL, clave de API y modelos."
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
@@ -432,13 +742,21 @@ msgstr "No se pudo leer el depósito de claves: {error}"
 
 #. Leave {file} as it is.
 #: crates/typewhisper/src/app.rs
-msgid "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings."
-msgstr "No se pudo leer tu archivo de ajustes y se ha apartado como {file}. TypeWhisper se ha iniciado con los ajustes predeterminados."
+msgid ""
+"Your settings file could not be read and was set aside as {file}. "
+"TypeWhisper started with the default settings."
+msgstr ""
+"No se pudo leer tu archivo de ajustes y se ha apartado como {file}. "
+"TypeWhisper se ha iniciado con los ajustes predeterminados."
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
-msgid "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read."
-msgstr "No se pudo leer tu archivo de ajustes ({error}). TypeWhisper usa los ajustes predeterminados y no guarda cambios hasta que se pueda leer el archivo."
+msgid ""
+"Your settings file could not be read ({error}). TypeWhisper uses the default "
+"settings and saves no changes until the file can be read."
+msgstr ""
+"No se pudo leer tu archivo de ajustes ({error}). TypeWhisper usa los ajustes "
+"predeterminados y no guarda cambios hasta que se pueda leer el archivo."
 
 #. Leave {keys} as it is.
 #: crates/typewhisper/src/app.rs
@@ -452,8 +770,12 @@ msgstr "Atajo movido desde {action}."
 
 #. Leave {add_on} as it is.
 #: crates/typewhisper/src/app.rs
-msgid "No speech engine is installed. Install an engine add-on, such as {add_on}, which runs offline with no API key."
-msgstr "No hay ningún motor de voz instalado. Instala un complemento de motor, como {add_on}, que funciona sin conexión y sin clave de API."
+msgid ""
+"No speech engine is installed. Install an engine add-on, such as {add_on}, "
+"which runs offline with no API key."
+msgstr ""
+"No hay ningún motor de voz instalado. Instala un complemento de motor, como "
+"{add_on}, que funciona sin conexión y sin clave de API."
 
 #: crates/typewhisper/src/app.rs
 msgid "No speech engine is installed."
@@ -471,6 +793,14 @@ msgstr "Clave de API eliminada."
 msgid "The plugin host crashed."
 msgstr "El host de plugins se bloqueó."
 
+#: crates/typewhisper/src/app.rs
+msgid ""
+"The installed speech engines do not run with this version of TypeWhisper. "
+"Their plugin pages say why."
+msgstr ""
+"Los motores de voz instalados no funcionan con esta versión de TypeWhisper. "
+"Sus páginas de plugin indican el motivo."
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
 msgid "The API key could not be saved in the keyring: {error}"
@@ -479,6 +809,10 @@ msgstr "No se pudo guardar la clave de API en el depósito de claves: {error}"
 #: crates/typewhisper/src/app.rs
 msgid "Still transcribing a recording from Recovery."
 msgstr "Todavía se está transcribiendo una grabación de Recuperación."
+
+#: crates/typewhisper/src/app.rs
+msgid "TypeWhisper is restarting."
+msgstr "TypeWhisper se está reiniciando."
 
 #: crates/typewhisper/src/app.rs
 msgid "Still working on the last dictation."
@@ -523,11 +857,8 @@ msgstr "¿Descartar todas las grabaciones?"
 #. Leave {count} as it is.
 #: crates/typewhisper/src/app.rs
 msgid "This will permanently delete all {count} recovery recordings."
-msgstr "Esto eliminará de forma permanente las {count} grabaciones de recuperación."
-
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/key_recorder.rs crates/typewhisper/src/server_profiles.rs
-msgid "Cancel"
-msgstr "Cancelar"
+msgstr ""
+"Esto eliminará de forma permanente las {count} grabaciones de recuperación."
 
 #: crates/typewhisper/src/app.rs crates/typewhisper/src/pages/recovery.rs
 msgid "Discard All"
@@ -543,15 +874,37 @@ msgstr "No se pudo eliminar una grabación: {error}"
 msgid "The recording could not be read: {error}"
 msgstr "No se pudo leer la grabación: {error}"
 
+#: crates/typewhisper/src/catalog/job.rs
+msgid "The download was interrupted."
+msgstr "La descarga se interrumpió."
+
+#: crates/typewhisper/src/catalog/job.rs
+msgid "The download did not match the catalog."
+msgstr "La descarga no coincide con el catálogo."
+
+#: crates/typewhisper/src/catalog/job.rs
+msgid "The plugin package is damaged."
+msgstr "El paquete del plugin está dañado."
+
+#: crates/typewhisper/src/catalog/job.rs
+msgid "The plugin could not be saved."
+msgstr "No se pudo guardar el plugin."
+
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
-msgid "When {engine} is the selected engine, recorded audio is sent to {engine} for transcription. The API key is stored in the desktop's keyring."
-msgstr "Cuando {engine} es el motor seleccionado, el audio grabado se envía a {engine} para transcribirlo. La clave de API se guarda en el depósito de claves del escritorio."
+msgid ""
+"When {engine} is the selected engine, recorded audio is sent to {engine} for "
+"transcription. The API key is stored in the desktop's keyring."
+msgstr ""
+"Cuando {engine} es el motor seleccionado, el audio grabado se envía a "
+"{engine} para transcribirlo. La clave de API se guarda en el depósito de "
+"claves del escritorio."
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "{engine} rejected the API key. Replace it in the TypeWhisper window."
-msgstr "{engine} rechazó la clave de API. Sustitúyela en la ventana de TypeWhisper."
+msgstr ""
+"{engine} rechazó la clave de API. Sustitúyela en la ventana de TypeWhisper."
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
@@ -561,7 +914,9 @@ msgstr "Esta clave de {engine} no tiene permiso para la solicitud."
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "{engine} rate limit reached. Wait and try again."
-msgstr "Se alcanzó el límite de solicitudes de {engine}. Espera y vuelve a intentarlo."
+msgstr ""
+"Se alcanzó el límite de solicitudes de {engine}. Espera y vuelve a "
+"intentarlo."
 
 #. Leave {detail} and {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
@@ -581,7 +936,9 @@ msgstr "{engine} no respondió a tiempo. Vuelve a intentarlo."
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "Recording exceeds {engine}'s upload limit. Use a shorter recording."
-msgstr "La grabación supera el límite de subida de {engine}. Usa una grabación más corta."
+msgstr ""
+"La grabación supera el límite de subida de {engine}. Usa una grabación más "
+"corta."
 
 #. Leave {detail} and {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
@@ -590,13 +947,21 @@ msgstr "{engine} no pudo completar la solicitud: {detail}"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
-msgid "{engine} could not complete the request. Check the selected model and try again."
-msgstr "{engine} no pudo completar la solicitud. Comprueba el modelo seleccionado y vuelve a intentarlo."
+msgid ""
+"{engine} could not complete the request. Check the selected model and try "
+"again."
+msgstr ""
+"{engine} no pudo completar la solicitud. Comprueba el modelo seleccionado y "
+"vuelve a intentarlo."
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
-msgid "{engine} requires the API key, but the key is sent only over HTTPS or to this computer. Use an HTTPS server URL."
-msgstr "{engine} necesita la clave de API, pero solo se envía por HTTPS o a este equipo. Usa una URL del servidor con HTTPS."
+msgid ""
+"{engine} requires the API key, but the key is sent only over HTTPS or to "
+"this computer. Use an HTTPS server URL."
+msgstr ""
+"{engine} necesita la clave de API, pero solo se envía por HTTPS o a este "
+"equipo. Usa una URL del servidor con HTTPS."
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
@@ -648,6 +1013,13 @@ msgstr "Después de 30 minutos"
 #: crates/typewhisper/src/engine_setup.rs
 msgid "After 1 hour"
 msgstr "Después de 1 hora"
+
+#: crates/typewhisper/src/engine_setup.rs
+msgid ""
+"All installed speech engines are disabled. Enable one on its plugin page."
+msgstr ""
+"Todos los motores de voz instalados están desactivados. Activa uno en su "
+"página de plugin."
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Start and stop dictation"
@@ -721,7 +1093,8 @@ msgstr "Inserta tu última transcripción en la app activa."
 msgid "Cancel dictation with Esc while it runs"
 msgstr "Cancelar el dictado en curso con Esc"
 
-#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/mod.rs
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs
+#: crates/typewhisper/src/pages/mod.rs
 msgid "Set Up"
 msgstr "Configurar"
 
@@ -748,11 +1121,14 @@ msgstr "El diálogo del escritorio se cerró antes de añadirlos."
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
-msgstr "No hay ninguna tecla asignada. Asigna una en los ajustes de teclado del escritorio."
+msgstr ""
+"No hay ninguna tecla asignada. Asigna una en los ajustes de teclado del "
+"escritorio."
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "No key assigned. Record one on the Hotkeys page."
-msgstr "No hay ninguna tecla asignada. Graba una en la página Atajos de teclado."
+msgstr ""
+"No hay ninguna tecla asignada. Graba una en la página Atajos de teclado."
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Hotkey taken"
@@ -760,10 +1136,15 @@ msgstr "Atajo ocupado"
 
 #. Leave {keys} as it is.
 #: crates/typewhisper/src/hotkeys.rs
-msgid "Another app uses {keys}. Close it and try again, or choose another shortcut on the Hotkeys page."
-msgstr "Otra app usa {keys}. Ciérrala y vuelve a intentarlo, o elige otro atajo en la página Atajos de teclado."
+msgid ""
+"Another app uses {keys}. Close it and try again, or choose another shortcut "
+"on the Hotkeys page."
+msgstr ""
+"Otra app usa {keys}. Ciérrala y vuelve a intentarlo, o elige otro atajo en "
+"la página Atajos de teclado."
 
-#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/hotkeys.rs
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs
+#: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Try Again"
 msgstr "Volver a intentarlo"
 
@@ -812,7 +1193,7 @@ msgstr "Simple"
 msgid "Instant"
 msgstr "Instantáneo"
 
-#: crates/typewhisper/src/hotkeys.rs
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/plugin.rs
 msgid "Disabled"
 msgstr "Desactivado"
 
@@ -856,8 +1237,12 @@ msgstr "TypeWhisper: cancelar el dictado (Esc)"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/languages.rs
-msgid "{engine} detects the spoken language itself. Your selection stays saved for other engines."
-msgstr "{engine} detecta el idioma hablado por sí mismo. Tu selección se mantiene guardada para otros motores."
+msgid ""
+"{engine} detects the spoken language itself. Your selection stays saved for "
+"other engines."
+msgstr ""
+"{engine} detecta el idioma hablado por sí mismo. Tu selección se mantiene "
+"guardada para otros motores."
 
 #. Leave {language} as it is.
 #: crates/typewhisper/src/languages.rs
@@ -865,8 +1250,12 @@ msgid "This model transcribes only {language}."
 msgstr "Este modelo solo transcribe {language}."
 
 #: crates/typewhisper/src/languages.rs
-msgid "This model knows none of the selected languages, so it detects the spoken language itself."
-msgstr "Este modelo no admite ninguno de los idiomas seleccionados, así que detecta el idioma hablado por sí mismo."
+msgid ""
+"This model knows none of the selected languages, so it detects the spoken "
+"language itself."
+msgstr ""
+"Este modelo no admite ninguno de los idiomas seleccionados, así que detecta "
+"el idioma hablado por sí mismo."
 
 #: crates/typewhisper/src/languages.rs
 msgid "This engine detects which of the selected languages you speak."
@@ -874,8 +1263,12 @@ msgstr "Este motor detecta cuál de los idiomas seleccionados hablas."
 
 #. Leave {language} as it is.
 #: crates/typewhisper/src/languages.rs
-msgid "This engine does not support multiple language hints. It will use {language} as the spoken language."
-msgstr "Este motor no admite varias sugerencias de idioma. Usará {language} como idioma hablado."
+msgid ""
+"This engine does not support multiple language hints. It will use {language} "
+"as the spoken language."
+msgstr ""
+"Este motor no admite varias sugerencias de idioma. Usará {language} como "
+"idioma hablado."
 
 #: crates/typewhisper/src/languages.rs
 msgid "Afrikaans"
@@ -1302,8 +1695,12 @@ msgid "Paste the finished text into the original app."
 msgstr "Pegar el texto terminado en la app original."
 
 #: crates/typewhisper/src/output.rs
-msgid "Copy the finished text to the clipboard. Paste it yourself with Ctrl+V. No review window."
-msgstr "Copiar el texto terminado al portapapeles. Lo pegas tú con Ctrl+V. Sin ventana de revisión."
+msgid ""
+"Copy the finished text to the clipboard. Paste it yourself with Ctrl+V. No "
+"review window."
+msgstr ""
+"Copiar el texto terminado al portapapeles. Lo pegas tú con Ctrl+V. Sin "
+"ventana de revisión."
 
 #: crates/typewhisper/src/output.rs
 msgid "Open the result for review and copying. No automatic paste."
@@ -1322,62 +1719,138 @@ msgid "Recovered dictation"
 msgstr "Dictado recuperado"
 
 #: crates/typewhisper/src/output.rs
-msgid "Automatic insertion is off. Copy the text, then paste it into the field you want to use."
-msgstr "La inserción automática está desactivada. Copia el texto y pégalo en el campo que quieras usar."
+msgid ""
+"Automatic insertion is off. Copy the text, then paste it into the field you "
+"want to use."
+msgstr ""
+"La inserción automática está desactivada. Copia el texto y pégalo en el "
+"campo que quieras usar."
 
 #: crates/typewhisper/src/output.rs
-msgid "TypeWhisper could not complete automatic insertion. Copy the text, check the intended field, and paste any missing text there."
-msgstr "TypeWhisper no pudo completar la inserción automática. Copia el texto, revisa el campo de destino y pega allí el texto que falte."
+msgid ""
+"TypeWhisper could not complete automatic insertion. Copy the text, check the "
+"intended field, and paste any missing text there."
+msgstr ""
+"TypeWhisper no pudo completar la inserción automática. Copia el texto, "
+"revisa el campo de destino y pega allí el texto que falte."
 
 #: crates/typewhisper/src/output.rs
-msgid "Transcribed from a recovery recording. Copy the text, then paste it into the field you want to use."
-msgstr "Transcrito de una grabación de recuperación. Copia el texto y pégalo en el campo que quieras usar."
+msgid ""
+"Transcribed from a recovery recording. Copy the text, then paste it into the "
+"field you want to use."
+msgstr ""
+"Transcrito de una grabación de recuperación. Copia el texto y pégalo en el "
+"campo que quieras usar."
 
 #: crates/typewhisper/src/pages/advanced.rs
 msgid "Auto-unload model"
 msgstr "Liberar el modelo automáticamente"
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "Automatically unloads local models from memory after inactivity. It reloads when needed. Does not affect cloud engines."
-msgstr "Libera automáticamente de la memoria los modelos locales tras un periodo de inactividad. Se vuelven a cargar cuando hacen falta. No afecta a los motores en la nube."
+msgid ""
+"Automatically unloads local models from memory after inactivity. It reloads "
+"when needed. Does not affect cloud engines."
+msgstr ""
+"Libera automáticamente de la memoria los modelos locales tras un periodo de "
+"inactividad. Se vuelven a cargar cuando hacen falta. No afecta a los motores "
+"en la nube."
 
 #: crates/typewhisper/src/pages/advanced.rs
 msgid "Transcribe short / quiet clips more aggressively"
 msgstr "Transcribir con más sensibilidad los clips cortos o silenciosos"
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "Still discards accidental ultra-short taps, but keeps more very short or quiet recordings instead of classifying them as no speech."
-msgstr "Sigue descartando las pulsaciones ultracortas accidentales, pero conserva más grabaciones muy cortas o silenciosas en lugar de clasificarlas como sin voz."
+msgid ""
+"Still discards accidental ultra-short taps, but keeps more very short or "
+"quiet recordings instead of classifying them as no speech."
+msgstr ""
+"Sigue descartando las pulsaciones ultracortas accidentales, pero conserva "
+"más grabaciones muy cortas o silenciosas en lugar de clasificarlas como sin "
+"voz."
 
 #: crates/typewhisper/src/pages/advanced.rs
 msgid "Cancellation behavior"
 msgstr "Comportamiento de cancelación"
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "Double: press Esc twice to cancel. Single: press Esc once. Both show a cancellation banner for 1.5 seconds. Instant: press Esc once without a banner. Disabled: Esc never cancels and passes through to the app. Applies to recording and processing."
-msgstr "Doble: presiona Esc dos veces para cancelar. Simple: presiona Esc una vez. Ambos muestran un aviso de cancelación durante 1,5 segundos. Instantáneo: presiona Esc una vez sin aviso. Desactivado: Esc nunca cancela y se pasa a la app. Se aplica a la grabación y al procesamiento."
+msgid ""
+"Double: press Esc twice to cancel. Single: press Esc once. Both show a "
+"cancellation banner for 1.5 seconds. Instant: press Esc once without a "
+"banner. Disabled: Esc never cancels and passes through to the app. Applies "
+"to recording and processing."
+msgstr ""
+"Doble: presiona Esc dos veces para cancelar. Simple: presiona Esc una vez. "
+"Ambos muestran un aviso de cancelación durante 1,5 segundos. Instantáneo: "
+"presiona Esc una vez sin aviso. Desactivado: Esc nunca cancela y se pasa a "
+"la app. Se aplica a la grabación y al procesamiento."
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, the Cancel hotkey still cancels."
-msgstr "Esc necesita la extensión de TypeWhisper para GNOME Shell. Sin ella, el atajo Cancelar sigue cancelando."
+msgid ""
+"Esc needs the TypeWhisper extension for GNOME Shell. Without it, the Cancel "
+"hotkey still cancels."
+msgstr ""
+"Esc necesita la extensión de TypeWhisper para GNOME Shell. Sin ella, el "
+"atajo Cancelar sigue cancelando."
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings; the Cancel hotkey still cancels."
-msgstr "El escritorio no asignó ninguna tecla para cancelar con Esc. Asigna una en sus ajustes de teclado; el atajo Cancelar sigue cancelando."
+msgid ""
+"Esc needs the TypeWhisper extension for GNOME Shell. Without it, assign a "
+"key to the Cancel hotkey in the desktop's keyboard settings to cancel."
+msgstr ""
+"Esc necesita la extensión de TypeWhisper para GNOME Shell. Sin ella, asigna "
+"una tecla al atajo Cancelar en los ajustes de teclado del escritorio para "
+"cancelar."
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
-msgstr "Otro atajo de los ajustes de teclado del escritorio usa Esc. Libera Esc allí para cancelar con ella; el atajo Cancelar sigue cancelando."
+msgid ""
+"The desktop gave cancelling with Esc no key. Assign one in its keyboard "
+"settings; the Cancel hotkey still cancels."
+msgstr ""
+"El escritorio no asignó ninguna tecla para cancelar con Esc. Asigna una en "
+"sus ajustes de teclado; el atajo Cancelar sigue cancelando."
 
 #: crates/typewhisper/src/pages/advanced.rs
-msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
-msgstr "Otra app usa Esc. Ciérrala para cancelar con Esc; el atajo Cancelar sigue cancelando."
+msgid ""
+"The desktop gave cancelling with Esc no key. Assign one in its keyboard "
+"settings."
+msgstr ""
+"El escritorio no asignó ninguna tecla para cancelar con Esc. Asigna una en "
+"sus ajustes de teclado."
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid ""
+"Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there "
+"to cancel with it; the Cancel hotkey still cancels."
+msgstr ""
+"Otro atajo de los ajustes de teclado del escritorio usa Esc. Libera Esc allí "
+"para cancelar con ella; el atajo Cancelar sigue cancelando."
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid ""
+"Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there "
+"to cancel with it."
+msgstr ""
+"Otro atajo de los ajustes de teclado del escritorio usa Esc. Libera Esc allí "
+"para cancelar con ella."
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid ""
+"Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still "
+"cancels."
+msgstr ""
+"Otra app usa Esc. Ciérrala para cancelar con Esc; el atajo Cancelar sigue "
+"cancelando."
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc."
+msgstr "Otra app usa Esc. Ciérrala para cancelar con Esc."
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"
 msgstr "Motor predeterminado"
 
-#: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/plugin.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/pages/dictation.rs
+#: crates/typewhisper/src/pages/plugin.rs crates/typewhisper/src/status_menu.rs
 msgid "Model"
 msgstr "Modelo"
 
@@ -1389,11 +1862,13 @@ msgstr "Descargar"
 msgid "Loading"
 msgstr "Cargando"
 
-#: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/pages/dictation.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "Ready"
 msgstr "Listo"
 
-#: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/pages/dictation.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "Engine"
 msgstr "Motor"
 
@@ -1402,8 +1877,19 @@ msgid "Stop recording after silence"
 msgstr "Detener la grabación tras un silencio"
 
 #: crates/typewhisper/src/pages/dictation.rs
-msgid "Ends a toggle dictation once you stay silent for the chosen duration, then transcribes it and handles the text as set under After recording. The indicator counts down before it stops; keep talking to continue recording. It never stops before you start speaking. Push-to-talk and holding the Hybrid shortcut are not affected."
-msgstr "Termina un dictado en modo Alternar cuando guardas silencio durante el tiempo elegido, lo transcribe y usa el texto según lo configurado en “Después de grabar”. El indicador hace una cuenta regresiva antes de detenerse; sigue hablando para continuar la grabación. Nunca se detiene antes de que empieces a hablar. Presionar para hablar y mantener presionado el atajo Híbrido no se ven afectados."
+msgid ""
+"Ends a toggle dictation once you stay silent for the chosen duration, then "
+"transcribes it and handles the text as set under After recording. The "
+"indicator counts down before it stops; keep talking to continue recording. "
+"It never stops before you start speaking. Push-to-talk and holding the "
+"Hybrid shortcut are not affected."
+msgstr ""
+"Termina un dictado en modo Alternar cuando guardas silencio durante el "
+"tiempo elegido, lo transcribe y usa el texto según lo configurado en "
+"“Después de grabar”. El indicador hace una cuenta regresiva antes de "
+"detenerse; sigue hablando para continuar la grabación. Nunca se detiene "
+"antes de que empieces a hablar. Presionar para hablar y mantener presionado "
+"el atajo Híbrido no se ven afectados."
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Silence duration"
@@ -1422,8 +1908,12 @@ msgid "Preserve clipboard content"
 msgstr "Conservar el contenido del portapapeles"
 
 #: crates/typewhisper/src/pages/dictation.rs
-msgid "Restores your clipboard after text insertion. Without this, your clipboard contains the transcribed text after dictation."
-msgstr "Restaura tu portapapeles después de insertar el texto. Sin esta opción, el portapapeles contiene el texto transcrito después del dictado."
+msgid ""
+"Restores your clipboard after text insertion. Without this, your clipboard "
+"contains the transcribed text after dictation."
+msgstr ""
+"Restaura tu portapapeles después de insertar el texto. Sin esta opción, el "
+"portapapeles contiene el texto transcrito después del dictado."
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Clipboard"
@@ -1438,8 +1928,16 @@ msgid "Paste only into the original field"
 msgstr "Pegar solo en el campo original"
 
 #: crates/typewhisper/src/pages/dictation.rs
-msgid "Pastes only while the text field that was active when recording started still has the focus. If the app does not expose that field, its window counts instead. Otherwise the result opens for review instead of being pasted elsewhere."
-msgstr "Solo pega mientras el campo de texto que estaba activo al empezar la grabación siga teniendo el foco. Si la app no expone ese campo, cuenta su ventana. Si no, el resultado se abre para revisarlo en lugar de pegarse en otro sitio."
+msgid ""
+"Pastes only while the text field that was active when recording started "
+"still has the focus. If the app does not expose that field, its window "
+"counts instead. Otherwise the result opens for review instead of being "
+"pasted elsewhere."
+msgstr ""
+"Solo pega mientras el campo de texto que estaba activo al empezar la "
+"grabación siga teniendo el foco. Si la app no expone ese campo, cuenta su "
+"ventana. Si no, el resultado se abre para revisarlo en lugar de pegarse en "
+"otro sitio."
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Output"
@@ -1454,16 +1952,27 @@ msgid "App-aware formatting"
 msgstr "Formato según la app"
 
 #: crates/typewhisper/src/pages/dictation.rs
-msgid "When enabled, TypeWhisper uses target-app rules and available cursor context for smarter insertion."
-msgstr "Si está activado, TypeWhisper usa reglas de la app de destino y el contexto disponible del cursor para insertar de forma más inteligente."
+msgid ""
+"When enabled, TypeWhisper uses target-app rules and available cursor context "
+"for smarter insertion."
+msgstr ""
+"Si está activado, TypeWhisper usa reglas de la app de destino y el contexto "
+"disponible del cursor para insertar de forma más inteligente."
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Strip final period from standalone values"
 msgstr "Quitar el punto final de los valores sueltos"
 
 #: crates/typewhisper/src/pages/dictation.rs
-msgid "Removes a model-added period when a dictated email address, URL, number, or version string is inserted on its own, keeping the value usable in form fields. Abbreviations, dates, and sentences are left alone."
-msgstr "Quita el punto que añade el modelo cuando se inserta por sí solo un correo electrónico, una URL, un número o una versión dictados, para que el valor siga sirviendo en campos de formulario. Las abreviaturas, las fechas y las frases no se modifican."
+msgid ""
+"Removes a model-added period when a dictated email address, URL, number, or "
+"version string is inserted on its own, keeping the value usable in form "
+"fields. Abbreviations, dates, and sentences are left alone."
+msgstr ""
+"Quita el punto que añade el modelo cuando se inserta por sí solo un correo "
+"electrónico, una URL, un número o una versión dictados, para que el valor "
+"siga sirviendo en campos de formulario. Las abreviaturas, las fechas y las "
+"frases no se modifican."
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Output Formatting"
@@ -1474,14 +1983,170 @@ msgid "Permissions"
 msgstr "Permisos"
 
 #: crates/typewhisper/src/pages/dictation.rs
+#: crates/typewhisper/src/pages/discover.rs
 msgid "Restart"
 msgstr "Reiniciar"
+
+#: crates/typewhisper/src/pages/discover.rs
+#: crates/typewhisper/src/server_profiles.rs
+msgid "Transcription"
+msgstr "Transcripción"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "LLM"
+msgstr "LLM"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "TTS"
+msgstr "TTS"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Post-processing"
+msgstr "Posprocesamiento"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "File automation"
+msgstr "Automatización de archivos"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Actions"
+msgstr "Acciones"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Memory"
+msgstr "Memoria"
+
+#: crates/typewhisper/src/pages/discover.rs
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Local"
+msgstr "Local"
+
+#: crates/typewhisper/src/pages/discover.rs
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Cloud"
+msgstr "Nube"
+
+#: crates/typewhisper/src/pages/discover.rs
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Local or Cloud"
+msgstr "Local o en la nube"
+
+#. Leave {version} as it is.
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Requires TypeWhisper {version} or later"
+msgstr "Requiere TypeWhisper {version} o posterior"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Requires a newer TypeWhisper"
+msgstr "Requiere una versión más reciente de TypeWhisper"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Not compatible with this TypeWhisper"
+msgstr "No es compatible con esta versión de TypeWhisper"
+
+#. Leave {architecture} as it is.
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Not available for {architecture}"
+msgstr "No disponible para {architecture}"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Not available as an add-on"
+msgstr "No disponible como complemento"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Not available for this system"
+msgstr "No disponible para este sistema"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "1 installed"
+msgstr "1 instalado"
+
+#. Leave {count} as it is.
+#: crates/typewhisper/src/pages/discover.rs
+msgid "{count} installed"
+msgstr "{count} instalados"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "1 available"
+msgstr "1 disponible"
+
+#. Leave {count} as it is.
+#: crates/typewhisper/src/pages/discover.rs
+msgid "{count} available"
+msgstr "{count} disponibles"
+
+#: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/window.rs
+msgid "Discover Plugins"
+msgstr "Descubrir plugins"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Search Plugins"
+msgstr "Buscar plugins"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "All Functions"
+msgstr "Todas las funciones"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Filter by function"
+msgstr "Filtrar por función"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Local & Cloud"
+msgstr "Local y nube"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Filter by local or cloud"
+msgstr "Filtrar por local o en la nube"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "No plugins match this search or filter."
+msgstr "Ningún plugin coincide con esta búsqueda o filtro."
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Plugins"
+msgstr "Plugins"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Loading Plugins"
+msgstr "Cargando plugins"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Could not load plugins."
+msgstr "No se pudieron cargar los plugins."
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Every plugin of the catalog is installed."
+msgstr "Todos los plugins del catálogo están instalados."
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Open the plugin's page on the web"
+msgstr "Abrir la página del plugin en la web"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Install"
+msgstr "Instalar"
+
+#: crates/typewhisper/src/pages/discover.rs
+msgid "Install…"
+msgstr "Instalar…"
+
+#: crates/typewhisper/src/pages/discover.rs
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Copy Command"
+msgstr "Copiar comando"
+
+#. Leave {count} as it is.
+#: crates/typewhisper/src/pages/discover.rs
+msgid "{count} Functions"
+msgstr "{count} funciones"
 
 #: crates/typewhisper/src/pages/general.rs
 msgid "App Language"
 msgstr "Idioma de la app"
 
-#: crates/typewhisper/src/pages/general.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/pages/general.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "Language"
 msgstr "Idioma"
 
@@ -1498,8 +2163,14 @@ msgid "Startup"
 msgstr "Arranque"
 
 #: crates/typewhisper/src/pages/general.rs
-msgid "The texts stay in English: the system has no locale that allows translations. Install a UTF-8 locale, such as en_US.UTF-8, and restart TypeWhisper."
-msgstr "Los textos siguen en inglés: el sistema no tiene ninguna configuración regional que permita traducciones. Instala una configuración regional UTF-8, como en_US.UTF-8, y reinicia TypeWhisper."
+msgid ""
+"The texts stay in English: the system has no locale that allows "
+"translations. Install a UTF-8 locale, such as en_US.UTF-8, and restart "
+"TypeWhisper."
+msgstr ""
+"Los textos siguen en inglés: el sistema no tiene ninguna configuración "
+"regional que permita traducciones. Instala una configuración regional UTF-8, "
+"como en_US.UTF-8, y reinicia TypeWhisper."
 
 #: crates/typewhisper/src/pages/home.rs
 msgid "Last Transcription"
@@ -1544,8 +2215,26 @@ msgid "Recent Transcriptions"
 msgstr "Transcripciones recientes"
 
 #: crates/typewhisper/src/pages/hotkeys.rs
-msgid "Click a shortcut to change it. The app takes the keys itself, as this desktop has no settings for them."
-msgstr "Haz clic en un atajo para cambiarlo. La app toma las teclas por sí misma, ya que este escritorio no tiene ajustes para ellas."
+msgid ""
+"Click a shortcut to change it. The app takes the keys itself, as this "
+"desktop has no settings for them."
+msgstr ""
+"Haz clic en un atajo para cambiarlo. La app toma las teclas por sí misma, ya "
+"que este escritorio no tiene ajustes para ellas."
+
+#. Leave {plugin} as it is.
+#: crates/typewhisper/src/pages/job.rs
+msgid "Downloading {plugin}"
+msgstr "Descargando {plugin}"
+
+#: crates/typewhisper/src/pages/job.rs
+msgid "Installing…"
+msgstr "Instalando…"
+
+#. Leave {percent} as it is.
+#: crates/typewhisper/src/pages/job.rs
+msgid "{percent}%"
+msgstr "{percent} %"
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Input Device"
@@ -1564,28 +2253,56 @@ msgid "Start speaking right away"
 msgstr "Empieza a hablar de inmediato"
 
 #: crates/typewhisper/src/pages/microphone.rs
-msgid "Keeps the microphone running between dictations and holds the last half second of audio in memory only, so your first words are not cut off. Nothing is saved, sent, or processed until you start dictating. The desktop shows the microphone as in use while this is enabled."
-msgstr "Mantiene el micrófono activo entre dictados y guarda solo el último medio segundo de audio en la memoria, para que no se corten tus primeras palabras. No se guarda, envía ni procesa nada hasta que empiezas a dictar. Mientras esta opción está activada, el escritorio muestra el micrófono como en uso."
+msgid ""
+"Keeps the microphone running between dictations and holds the last half "
+"second of audio in memory only, so your first words are not cut off. Nothing "
+"is saved, sent, or processed until you start dictating. The desktop shows "
+"the microphone as in use while this is enabled."
+msgstr ""
+"Mantiene el micrófono activo entre dictados y guarda solo el último medio "
+"segundo de audio en la memoria, para que no se corten tus primeras palabras. "
+"No se guarda, envía ni procesa nada hasta que empiezas a dictar. Mientras "
+"esta opción está activada, el escritorio muestra el micrófono como en uso."
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Faster Bluetooth start"
 msgstr "Inicio más rápido con Bluetooth"
 
 #: crates/typewhisper/src/pages/microphone.rs
-msgid "Keeps the Bluetooth microphone active between dictations. Audio between dictations is discarded. The desktop shows the microphone as in use, the headset uses more battery, and its audio stays in call-quality mode."
-msgstr "Mantiene activo el micrófono Bluetooth entre dictados. El audio entre dictados se descarta. El escritorio muestra el micrófono como en uso, los auriculares consumen más batería y su audio se mantiene en modo de calidad de llamada."
+msgid ""
+"Keeps the Bluetooth microphone active between dictations. Audio between "
+"dictations is discarded. The desktop shows the microphone as in use, the "
+"headset uses more battery, and its audio stays in call-quality mode."
+msgstr ""
+"Mantiene activo el micrófono Bluetooth entre dictados. El audio entre "
+"dictados se descarta. El escritorio muestra el micrófono como en uso, los "
+"auriculares consumen más batería y su audio se mantiene en modo de calidad "
+"de llamada."
 
 #: crates/typewhisper/src/pages/microphone.rs
-msgid "The microphone stays closed between dictations: TypeWhisper cannot ask logind whether the screen is locked."
-msgstr "El micrófono permanece cerrado entre dictados: TypeWhisper no puede preguntar a logind si la pantalla está bloqueada."
+msgid ""
+"The microphone stays closed between dictations: TypeWhisper cannot ask "
+"logind whether the screen is locked."
+msgstr ""
+"El micrófono permanece cerrado entre dictados: TypeWhisper no puede "
+"preguntar a logind si la pantalla está bloqueada."
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Microphone gain"
 msgstr "Ganancia del micrófono"
 
 #: crates/typewhisper/src/pages/microphone.rs
-msgid "Raises the microphone level before the level meter and transcription. Automatic (Whisper Mode) lifts quiet speech on its own. Manual adds a fixed boost; a limiter keeps loud sounds from clipping. Louder settings also raise room noise. Use Test Microphone to check the level."
-msgstr "Sube el nivel del micrófono antes del medidor de nivel y la transcripción. Automático (modo Whisper) sube la voz baja por sí solo. Manual aplica un aumento fijo; un limitador evita que los sonidos fuertes saturen. Los valores altos también suben el ruido de la sala. Usa Probar micrófono para comprobar el nivel."
+msgid ""
+"Raises the microphone level before the level meter and transcription. "
+"Automatic (Whisper Mode) lifts quiet speech on its own. Manual adds a fixed "
+"boost; a limiter keeps loud sounds from clipping. Louder settings also raise "
+"room noise. Use Test Microphone to check the level."
+msgstr ""
+"Sube el nivel del micrófono antes del medidor de nivel y la transcripción. "
+"Automático (modo Whisper) sube la voz baja por sí solo. Manual aplica un "
+"aumento fijo; un limitador evita que los sonidos fuertes saturen. Los "
+"valores altos también suben el ruido de la sala. Usa Probar micrófono para "
+"comprobar el nivel."
 
 #: crates/typewhisper/src/pages/microphone.rs
 msgid "Microphone boost"
@@ -1603,7 +2320,8 @@ msgstr "Nivel del micrófono"
 msgid "Test Microphone"
 msgstr "Probar micrófono"
 
-#: crates/typewhisper/src/pages/microphone.rs crates/typewhisper/src/status_menu.rs
+#: crates/typewhisper/src/pages/microphone.rs
+#: crates/typewhisper/src/status_menu.rs
 msgid "Microphone"
 msgstr "Micrófono"
 
@@ -1615,7 +2333,8 @@ msgstr "Desconectado"
 msgid "No more microphones"
 msgstr "No hay más micrófonos"
 
-#: crates/typewhisper/src/pages/microphone.rs crates/typewhisper/src/pages/spoken_language.rs
+#: crates/typewhisper/src/pages/microphone.rs
+#: crates/typewhisper/src/pages/spoken_language.rs
 msgid "Move Up"
 msgstr "Subir"
 
@@ -1624,7 +2343,8 @@ msgstr "Subir"
 msgid "Move {microphone} up"
 msgstr "Subir {microphone}"
 
-#: crates/typewhisper/src/pages/microphone.rs crates/typewhisper/src/pages/spoken_language.rs
+#: crates/typewhisper/src/pages/microphone.rs
+#: crates/typewhisper/src/pages/spoken_language.rs
 msgid "Move Down"
 msgstr "Bajar"
 
@@ -1675,24 +2395,66 @@ msgid "Pastes text into other apps."
 msgstr "Pega texto en otras apps."
 
 #: crates/typewhisper/src/pages/mod.rs
-msgid "Pastes text into other apps. In the desktop's dialog, switch on remote interaction and clipboard access."
-msgstr "Pega texto en otras apps. En el diálogo del escritorio, activa la interacción remota y el acceso al portapapeles."
+msgid ""
+"Pastes text into other apps. In the desktop's dialog, switch on remote "
+"interaction and clipboard access."
+msgstr ""
+"Pega texto en otras apps. En el diálogo del escritorio, activa la "
+"interacción remota y el acceso al portapapeles."
 
 #: crates/typewhisper/src/pages/mod.rs
 msgid "Dictation Hotkey"
 msgstr "Atajo de dictado"
 
 #: crates/typewhisper/src/pages/plugin.rs
-msgid "Cloud"
-msgstr "Nube"
+msgid "Development folder"
+msgstr "Carpeta de desarrollo"
 
 #: crates/typewhisper/src/pages/plugin.rs
-msgid "Local or Cloud"
-msgstr "Local o en la nube"
+msgid "From the TypeWhisper catalog"
+msgstr "Del catálogo de TypeWhisper"
 
 #: crates/typewhisper/src/pages/plugin.rs
-msgid "Local"
-msgstr "Local"
+msgid "Flatpak add-on"
+msgstr "Complemento de Flatpak"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "System package"
+msgstr "Paquete del sistema"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "It does not run until you update TypeWhisper."
+msgstr "No funcionará hasta que actualices TypeWhisper."
+
+#. Leave {version} as it is.
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "This plugin requires TypeWhisper {version} or later."
+msgstr "Este plugin requiere TypeWhisper {version} o posterior."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "This plugin requires a newer version of TypeWhisper."
+msgstr "Este plugin requiere una versión más reciente de TypeWhisper."
+
+#. Leave {architecture} as it is.
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "This plugin is not built for {architecture}."
+msgstr "Este plugin no está compilado para {architecture}."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "It does not run on this computer."
+msgstr "No funciona en este equipo."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Add-ons are removed in GNOME Software."
+msgstr "Los complementos se quitan en GNOME Software."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Add-ons are removed in Discover."
+msgstr "Los complementos se quitan en Discover."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Add-ons are removed in GNOME Software or Discover."
+msgstr "Los complementos se quitan en GNOME Software o Discover."
 
 #. Leave {version} as it is.
 #: crates/typewhisper/src/pages/plugin.rs
@@ -1708,8 +2470,73 @@ msgid "Active Engine"
 msgstr "Motor activo"
 
 #: crates/typewhisper/src/pages/plugin.rs
+msgid "This plugin is disabled."
+msgstr "Este plugin está desactivado."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "It does not run and is not offered as an engine."
+msgstr "No funciona ni se ofrece como motor."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "It does not run."
+msgstr "No funciona."
+
+#: crates/typewhisper/src/pages/plugin.rs
 msgid "Details"
 msgstr "Detalles"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Enabled"
+msgstr "Activado"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Plugin"
+msgstr "Plugin"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Update"
+msgstr "Actualizar"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Open in Software"
+msgstr "Abrir en Software"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Uninstall…"
+msgstr "Desinstalar…"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Remove it with your package manager."
+msgstr "Quítalo con tu gestor de paquetes."
+
+#. Leave {version} as it is.
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Version {version} is available"
+msgstr "La versión {version} está disponible"
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Updating restarts only this plugin."
+msgstr "Al actualizar solo se reinicia este plugin."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "It arrives with your software updates."
+msgstr "Llegará con tus actualizaciones de software."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "It arrives with your system updates."
+msgstr "Llegará con tus actualizaciones del sistema."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Install its add-on in Software to update it."
+msgstr "Instala su complemento en Software para actualizarlo."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Install its package with your package manager to update it."
+msgstr "Instala su paquete con tu gestor de paquetes para actualizarlo."
+
+#: crates/typewhisper/src/pages/plugin.rs
+msgid "Not compatible"
+msgstr "No compatible"
 
 #: crates/typewhisper/src/pages/recovery.rs
 msgid "Auto-delete recovery recordings"
@@ -1720,12 +2547,24 @@ msgid "Storage"
 msgstr "Almacenamiento"
 
 #: crates/typewhisper/src/pages/recovery.rs
-msgid "Recovery recordings are stored only on this computer. Immediately prevents TypeWhisper from creating local recovery audio files. Cloud engines may still receive audio for transcription."
-msgstr "Las grabaciones de recuperación solo se guardan en este ordenador. “Inmediatamente” impide que TypeWhisper cree archivos de audio de recuperación locales. Los motores en la nube pueden seguir recibiendo audio para la transcripción."
+msgid ""
+"Recovery recordings are stored only on this computer. Immediately prevents "
+"TypeWhisper from creating local recovery audio files. Cloud engines may "
+"still receive audio for transcription."
+msgstr ""
+"Las grabaciones de recuperación solo se guardan en este ordenador. "
+"“Inmediatamente” impide que TypeWhisper cree archivos de audio de "
+"recuperación locales. Los motores en la nube pueden seguir recibiendo audio "
+"para la transcripción."
 
 #: crates/typewhisper/src/pages/recovery.rs
-msgid "The last three successful dictations are also kept for up to 24 hours so you can retry an incomplete result. Immediately disables this retry buffer too."
-msgstr "Los tres últimos dictados correctos también se conservan hasta 24 horas para que puedas reintentar un resultado incompleto. “Inmediatamente” también desactiva este búfer de reintento."
+msgid ""
+"The last three successful dictations are also kept for up to 24 hours so you "
+"can retry an incomplete result. Immediately disables this retry buffer too."
+msgstr ""
+"Los tres últimos dictados correctos también se conservan hasta 24 horas para "
+"que puedas reintentar un resultado incompleto. “Inmediatamente” también "
+"desactiva este búfer de reintento."
 
 #: crates/typewhisper/src/pages/recovery.rs
 msgid "Recordings"
@@ -1733,7 +2572,8 @@ msgstr "Grabaciones"
 
 #: crates/typewhisper/src/pages/recovery.rs
 msgid "Transcribe uses the engine and the spoken language set on Dictation."
-msgstr "“Transcribir” usa el motor y el idioma hablado configurados en Dictado."
+msgstr ""
+"“Transcribir” usa el motor y el idioma hablado configurados en Dictado."
 
 #: crates/typewhisper/src/pages/recovery.rs
 msgid "No Recording to Recover"
@@ -1747,7 +2587,8 @@ msgstr "La grabación de recuperación está desactivada"
 msgid "Recent successful dictation"
 msgstr "Dictado correcto reciente"
 
-#: crates/typewhisper/src/pages/recovery.rs crates/typewhisper/src/pages/spoken_language.rs
+#: crates/typewhisper/src/pages/recovery.rs
+#: crates/typewhisper/src/pages/spoken_language.rs
 msgid "Transcribe"
 msgstr "Transcribir"
 
@@ -1756,7 +2597,8 @@ msgstr "Transcribir"
 msgid "Transcribe the recording from {date}"
 msgstr "Transcribir la grabación del {date}"
 
-#: crates/typewhisper/src/pages/recovery.rs crates/typewhisper/src/server_profiles.rs
+#: crates/typewhisper/src/pages/recovery.rs
+#: crates/typewhisper/src/server_profiles.rs
 msgid "Discard"
 msgstr "Descartar"
 
@@ -1771,7 +2613,9 @@ msgstr "Reproducir sonidos de aviso"
 
 #: crates/typewhisper/src/pages/sound.rs
 msgid "Plays a sound when recording starts and when transcription completes."
-msgstr "Reproduce un sonido cuando empieza la grabación y cuando termina la transcripción."
+msgstr ""
+"Reproduce un sonido cuando empieza la grabación y cuando termina la "
+"transcripción."
 
 #: crates/typewhisper/src/pages/sound.rs
 msgid "Sound"
@@ -1804,8 +2648,12 @@ msgid "Volume during recording"
 msgstr "Volumen durante la grabación"
 
 #: crates/typewhisper/src/pages/sound.rs
-msgid "Percentage of your current volume to use during recording. 0% mutes completely."
-msgstr "Porcentaje de tu volumen actual que se usa durante la grabación. 0% silencia por completo."
+msgid ""
+"Percentage of your current volume to use during recording. 0% mutes "
+"completely."
+msgstr ""
+"Porcentaje de tu volumen actual que se usa durante la grabación. 0% silencia "
+"por completo."
 
 #: crates/typewhisper/src/pages/sound.rs
 msgid "Audio Ducking"
@@ -1816,8 +2664,13 @@ msgid "Pause media playback during recording"
 msgstr "Pausar la reproducción multimedia durante la grabación"
 
 #: crates/typewhisper/src/pages/sound.rs
-msgid "Automatically pauses music and videos while recording and resumes when done. Uses the desktop's media controls (MPRIS), which most players support."
-msgstr "Pausa automáticamente la música y los videos durante la grabación y los reanuda al terminar. Usa los controles multimedia del escritorio (MPRIS), compatibles con la mayoría de los reproductores."
+msgid ""
+"Automatically pauses music and videos while recording and resumes when done. "
+"Uses the desktop's media controls (MPRIS), which most players support."
+msgstr ""
+"Pausa automáticamente la música y los videos durante la grabación y los "
+"reanuda al terminar. Usa los controles multimedia del escritorio (MPRIS), "
+"compatibles con la mayoría de los reproductores."
 
 #: crates/typewhisper/src/pages/sound.rs
 msgid "Media Pause"
@@ -1877,7 +2730,8 @@ msgstr "Subir {language}"
 msgid "Move {language} down"
 msgstr "Bajar {language}"
 
-#: crates/typewhisper/src/pages/spoken_language.rs crates/typewhisper/src/terminals.rs
+#: crates/typewhisper/src/pages/spoken_language.rs
+#: crates/typewhisper/src/terminals.rs
 msgid "Remove"
 msgstr "Quitar"
 
@@ -1894,7 +2748,8 @@ msgstr "Buscar idiomas…"
 msgid "No languages found"
 msgstr "No se encontraron idiomas"
 
-#: crates/typewhisper/src/pages/spoken_language.rs crates/typewhisper/src/terminals.rs
+#: crates/typewhisper/src/pages/spoken_language.rs
+#: crates/typewhisper/src/terminals.rs
 msgid "Done"
 msgstr "Listo"
 
@@ -1935,10 +2790,6 @@ msgid "Dictation result"
 msgstr "Resultado del dictado"
 
 #: crates/typewhisper/src/review.rs
-msgid "Close"
-msgstr "Cerrar"
-
-#: crates/typewhisper/src/review.rs
 msgid "Copy text"
 msgstr "Copiar texto"
 
@@ -1976,8 +2827,12 @@ msgid "Saved"
 msgstr "Guardada"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "This server gets no API key: keys are sent only over HTTPS or to this computer."
-msgstr "Este servidor no recibe la clave de API: las claves solo se envían por HTTPS o a este equipo."
+msgid ""
+"This server gets no API key: keys are sent only over HTTPS or to this "
+"computer."
+msgstr ""
+"Este servidor no recibe la clave de API: las claves solo se envían por HTTPS "
+"o a este equipo."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "API Version (optional)"
@@ -1992,8 +2847,14 @@ msgid "Connection"
 msgstr "Conexión"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "For example http://localhost:1234 for LM Studio or http://localhost:11434 for Ollama; a trailing /v1 is optional. The API key is optional for local servers. It is sent only over HTTPS or to this computer."
-msgstr "Por ejemplo, http://localhost:1234 para LM Studio o http://localhost:11434 para Ollama; el /v1 final es opcional. La clave de API es opcional para servidores locales. Solo se envía por HTTPS o a este equipo."
+msgid ""
+"For example http://localhost:1234 for LM Studio or http://localhost:11434 "
+"for Ollama; a trailing /v1 is optional. The API key is optional for local "
+"servers. It is sent only over HTTPS or to this computer."
+msgstr ""
+"Por ejemplo, http://localhost:1234 para LM Studio o http://localhost:11434 "
+"para Ollama; el /v1 final es opcional. La clave de API es opcional para "
+"servidores locales. Solo se envía por HTTPS o a este equipo."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Auto"
@@ -2008,8 +2869,12 @@ msgid "Transcription Transport"
 msgstr "Transporte de la transcripción"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Auto uses Realtime for gpt-live-transcribe and gpt-realtime-whisper, Batch for other models."
-msgstr "Auto usa En tiempo real para gpt-live-transcribe y gpt-realtime-whisper, y Por lotes para los demás modelos."
+msgid ""
+"Auto uses Realtime for gpt-live-transcribe and gpt-realtime-whisper, Batch "
+"for other models."
+msgstr ""
+"Auto usa En tiempo real para gpt-live-transcribe y gpt-realtime-whisper, y "
+"Por lotes para los demás modelos."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Batch"
@@ -2048,12 +2913,12 @@ msgid "Refresh Models"
 msgstr "Actualizar modelos"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Transcription"
-msgstr "Transcripción"
-
-#: crates/typewhisper/src/server_profiles.rs
-msgid "When this profile is the engine, recorded audio is sent to this server for transcription."
-msgstr "Cuando este perfil es el motor, el audio grabado se envía a este servidor para transcribirlo."
+msgid ""
+"When this profile is the engine, recorded audio is sent to this server for "
+"transcription."
+msgstr ""
+"Cuando este perfil es el motor, el audio grabado se envía a este servidor "
+"para transcribirlo."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Provider Default"
@@ -2076,8 +2941,12 @@ msgid "Reasoning Effort"
 msgstr "Esfuerzo de razonamiento"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Provider Default omits reasoning. Other values send reasoning: { effort: ... } to /v1/responses."
-msgstr "Predeterminado del proveedor omite reasoning. Los demás valores envían reasoning: { effort: ... } a /v1/responses."
+msgid ""
+"Provider Default omits reasoning. Other values send reasoning: "
+"{ effort: ... } to /v1/responses."
+msgstr ""
+"Predeterminado del proveedor omite reasoning. Los demás valores envían "
+"reasoning: { effort: ... } a /v1/responses."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Low"
@@ -2124,8 +2993,12 @@ msgid "Provider Thinking Extension"
 msgstr "Extensión de razonamiento del proveedor"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Uses reasoning_effort for DeepInfra and thinking.type for other compatible servers. Leave off unless your provider documents support."
-msgstr "Usa reasoning_effort para DeepInfra y thinking.type para otros servidores compatibles. Déjala desactivada si tu proveedor no documenta que la admite."
+msgid ""
+"Uses reasoning_effort for DeepInfra and thinking.type for other compatible "
+"servers. Leave off unless your provider documents support."
+msgstr ""
+"Usa reasoning_effort para DeepInfra y thinking.type para otros servidores "
+"compatibles. Déjala desactivada si tu proveedor no documenta que la admite."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "LLM Request Timeout"
@@ -2133,7 +3006,8 @@ msgstr "Tiempo de espera de las solicitudes al LLM"
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Seconds, from 5 to 3600. Local models may need more time."
-msgstr "Segundos, de 5 a 3600. Los modelos locales pueden necesitar más tiempo."
+msgstr ""
+"Segundos, de 5 a 3600. Los modelos locales pueden necesitar más tiempo."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Send Test Prompt"
@@ -2144,8 +3018,12 @@ msgid "Language Model"
 msgstr "Modelo de lenguaje"
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "For text processing. The test prompt sends a short question to the LLM model above."
-msgstr "Para procesar texto. La solicitud de prueba envía una pregunta corta al modelo LLM de arriba."
+msgid ""
+"For text processing. The test prompt sends a short question to the LLM model "
+"above."
+msgstr ""
+"Para procesar texto. La solicitud de prueba envía una pregunta corta al "
+"modelo LLM de arriba."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Delete Profile"
@@ -2164,8 +3042,12 @@ msgid "Enter the server URL first."
 msgstr "Primero introduce la URL del servidor."
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Connection verified without the API key: it is sent only over HTTPS or to this computer."
-msgstr "Conexión verificada sin la clave de API: solo se envía por HTTPS o a este equipo."
+msgid ""
+"Connection verified without the API key: it is sent only over HTTPS or to "
+"this computer."
+msgstr ""
+"Conexión verificada sin la clave de API: solo se envía por HTTPS o a este "
+"equipo."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "Connection verified."
@@ -2219,12 +3101,19 @@ msgid "Enter a server URL that starts with http:// or https://."
 msgstr "Introduce una URL del servidor que empiece por http:// o https://."
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Remove the user name and password from the server URL. Use the API key field."
-msgstr "Quita el usuario y la contraseña de la URL del servidor. Usa el campo de la clave de API."
+msgid ""
+"Remove the user name and password from the server URL. Use the API key field."
+msgstr ""
+"Quita el usuario y la contraseña de la URL del servidor. Usa el campo de la "
+"clave de API."
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Remove the part after ? or # from the server URL. The API version has its own field."
-msgstr "Quita la parte que sigue a ? o # de la URL del servidor. La versión de la API tiene su propio campo."
+msgid ""
+"Remove the part after ? or # from the server URL. The API version has its "
+"own field."
+msgstr ""
+"Quita la parte que sigue a ? o # de la URL del servidor. La versión de la "
+"API tiene su propio campo."
 
 #: crates/typewhisper/src/server_profiles.rs
 msgid "The server URL is invalid."
@@ -2235,12 +3124,20 @@ msgid "Enter a profile name."
 msgstr "Introduce un nombre de perfil."
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "Deployment-scoped batch transcription requires a dated API version, such as 2025-03-01-preview."
-msgstr "La transcripción por lotes por implementación requiere una versión de API con fecha, como 2025-03-01-preview."
+msgid ""
+"Deployment-scoped batch transcription requires a dated API version, such as "
+"2025-03-01-preview."
+msgstr ""
+"La transcripción por lotes por implementación requiere una versión de API "
+"con fecha, como 2025-03-01-preview."
 
 #: crates/typewhisper/src/server_profiles.rs
-msgid "The server profile is not complete. Enter its server URL and transcription model."
-msgstr "El perfil del servidor no está completo. Introduce su URL del servidor y su modelo de transcripción."
+msgid ""
+"The server profile is not complete. Enter its server URL and transcription "
+"model."
+msgstr ""
+"El perfil del servidor no está completo. Introduce su URL del servidor y su "
+"modelo de transcripción."
 
 #. Leave {error} as it is.
 #: crates/typewhisper/src/server_profiles.rs
@@ -2356,8 +3253,18 @@ msgid "More Languages…"
 msgstr "Más idiomas…"
 
 #: crates/typewhisper/src/terminals.rs
-msgid "TypeWhisper pastes dictations into terminal apps with Ctrl+Shift+V, because terminals pass Ctrl+V on to the program running in them. GNOME Terminal, Ptyxis, Console, Konsole, Alacritty, kitty, WezTerm, foot, Ghostty and other well-known terminals are always included. Add another terminal if dictating into it pastes nothing."
-msgstr "TypeWhisper pega los dictados en las apps de terminal con Ctrl+Mayús+V, porque las terminales pasan Ctrl+V al programa que se ejecuta en ellas. GNOME Terminal, Ptyxis, Console, Konsole, Alacritty, kitty, WezTerm, foot, Ghostty y otras terminales conocidas siempre están incluidas. Añade otra terminal si al dictar en ella no se pega nada."
+msgid ""
+"TypeWhisper pastes dictations into terminal apps with Ctrl+Shift+V, because "
+"terminals pass Ctrl+V on to the program running in them. GNOME Terminal, "
+"Ptyxis, Console, Konsole, Alacritty, kitty, WezTerm, foot, Ghostty and other "
+"well-known terminals are always included. Add another terminal if dictating "
+"into it pastes nothing."
+msgstr ""
+"TypeWhisper pega los dictados en las apps de terminal con Ctrl+Mayús+V, "
+"porque las terminales pasan Ctrl+V al programa que se ejecuta en ellas. "
+"GNOME Terminal, Ptyxis, Console, Konsole, Alacritty, kitty, WezTerm, foot, "
+"Ghostty y otras terminales conocidas siempre están incluidas. Añade otra "
+"terminal si al dictar en ella no se pega nada."
 
 #: crates/typewhisper/src/terminals.rs
 msgid "Select Apps…"
@@ -2442,10 +3349,6 @@ msgid "Premium"
 msgstr "Premium"
 
 #: crates/typewhisper/src/window.rs
-msgid "Discover Plugins"
-msgstr "Descubrir plugins"
-
-#: crates/typewhisper/src/window.rs
 msgid "Advanced"
 msgstr "Avanzado"
 
@@ -2471,14 +3374,19 @@ msgstr "Código fuente"
 
 #. Leave {license} as it is.
 #: crates/typewhisper/src/window.rs
-msgid "Licensed under {license}. TypeWhisper uses the int8 ONNX conversion from sherpa-onnx."
-msgstr "Con licencia {license}. TypeWhisper usa la conversión a ONNX int8 de sherpa-onnx."
+msgid ""
+"Licensed under {license}. TypeWhisper uses the int8 ONNX conversion from "
+"sherpa-onnx."
+msgstr ""
+"Con licencia {license}. TypeWhisper usa la conversión a ONNX int8 de sherpa-"
+"onnx."
 
 #: packaging/com.typewhisper.TypeWhisper.desktop.in
 msgid "TypeWhisper"
 msgstr "TypeWhisper"
 
-#: packaging/com.typewhisper.TypeWhisper.desktop.in packaging/com.typewhisper.TypeWhisper.metainfo.xml.in
+#: packaging/com.typewhisper.TypeWhisper.desktop.in
+#: packaging/com.typewhisper.TypeWhisper.metainfo.xml.in
 msgid "Dictate into any app and transform text with workflows"
 msgstr "Dicta en cualquier app y transforma el texto con flujos de trabajo"
 
@@ -2487,8 +3395,13 @@ msgid "dictation;speech;transcription;voice;"
 msgstr "dictado;voz a texto;transcripción;escritura por voz;"
 
 #: packaging/com.typewhisper.TypeWhisper.metainfo.xml.in
-msgid "TypeWhisper turns speech into text in any app, with local or cloud speech models, and transforms the result with reusable workflows."
-msgstr "TypeWhisper convierte la voz en texto en cualquier app, con modelos de voz locales o en la nube, y transforma el resultado con flujos de trabajo reutilizables."
+msgid ""
+"TypeWhisper turns speech into text in any app, with local or cloud speech "
+"models, and transforms the result with reusable workflows."
+msgstr ""
+"TypeWhisper convierte la voz en texto en cualquier app, con modelos de voz "
+"locales o en la nube, y transforma el resultado con flujos de trabajo "
+"reutilizables."
 
 #: packaging/com.typewhisper.TypeWhisper.metainfo.xml.in
 msgid "This is an early development version."
@@ -2508,4 +3421,6 @@ msgstr "Reconocimiento de voz en la nube con Whisper en Groq"
 
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.OpenAICompatible.metainfo.xml.in
 msgid "Speech recognition and language models from OpenAI-compatible servers"
-msgstr "Reconocimiento de voz y modelos de lenguaje de servidores compatibles con OpenAI"
+msgstr ""
+"Reconocimiento de voz y modelos de lenguaje de servidores compatibles con "
+"OpenAI"

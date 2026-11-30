@@ -1,0 +1,29 @@
+pick f75a452 Refuse lists built on settings the app could not read
+pick 028d0aa Accept shell bridge calls only from the extension and KWin
+pick 9cb3610 Answer malformed tray calls with InvalidArgs
+pick 371198e Keep a negative dbusmenu depth from overflowing
+pick 9eeb488 Restore the clipboard after a failed paste and run pastes one at a time
+pick e246f66 Decline late clipboard requests instead of writing them in part
+pick 03969bc Let go of the paste keys when a portal paste fails midway
+pick 172154e Stop a plugin together with every process it started
+pick a397b82 Skip plugins whose ID is no folder name, and put pre-releases first
+pick fe87671 Keep the watchdog from signalling a reaped plugin's group
+pick 4ad57be Start plugins with SIGTTOU ignored
+pick 4c05c3b Open a Realtime session within the host's time limit
+pick 50158a5 Close a Realtime session that is given up on at once
+pick 5406734 Load the KWin script into every KWin that owns its name
+pick b88f289 Keep a KWin script that timed out from passing for a leftover
+pick f832a48 Wait until KWin dropped an unloaded script, and trust KWin off Plasma
+pick e707643 Let a held portal shortcut go when its release is lost
+pick 7d72b14 Ask for the extension only on GNOME Shell with bound hotkeys
+pick cec7a28 Point Advanced to the Cancel hotkey only while it has a key
+pick cecf035 Trust portal timestamps only once they count milliseconds
+pick bfbce22 Bind the hotkeys again when the desktop closes their session
+pick 5ceea35 Keep custom and theme sounds inside their folders
+pick df0467d Bound the Parakeet thread count like whisper.cpp's
+pick aab088d Check the test plugin host's manifest and keep feed_mic from blocking
+pick be8978c Give every test target its own window and keep feed_mic's pipe small
+pick 811c0a4 Log one timing line per dictation
+pick e8690a7 End X11 pastes once the app in front fetched the text
+pick 32d1b77 Count X11 paste fetches only from the V key on
+pick 7c33b63 Recognize Ptyxis from Flathub as a terminal

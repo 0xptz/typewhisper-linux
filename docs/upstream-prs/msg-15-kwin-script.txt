@@ -1,0 +1,59 @@
+(bug) Load the KWin script into every KWin that owns its name
+
+The app loaded its focus script once at start. A KWin that crashed and
+came back, or kwin_x11 --replace, starts without it, and the bridge only
+dropped the old sender, so terminals without AT-SPI objects got Ctrl+V
+and the paste lock lost its window until the app restarted. An app that
+started before KWin owned its name never loaded the script.
+
+One watch of org.kde.KWin now loads the script for each new owner,
+addressed to that owner's unique name, and tells the bridge which KWin
+to trust. A generation counter drops loads for a KWin that went. KWin
+claims its name before /Scripting exists, so transient D-Bus errors are
+tried again up to four times within about 2 s.
+
+KWin numbers a new script scripts.size() and exports it without checking
+that the path is free, so after another client's script was unloaded our
+run can reach a running foreign script while ours never starts, with no
+error. The loader now waits for the script's first report and otherwise
+loads it again under the next of four names, and keeps a leftover from a
+crashed run instead of unloading it first, which opened that hole.
+
+The tests run a fake KWin on a private bus, so CI installs dbus-daemon.
+
+A KWin that is busy while it starts can answer loadScript after the
+2 s timeout and still load the script without running it. The loader
+counted that as not loaded, and its next attempt found the name and kept
+it as a leftover from a crashed run, so the app got no focus reports
+until KWin restarted and did not know. An unanswered loadScript now
+counts as possibly loaded and is unloaded before the next attempt; KWin
+handles one connection's calls in order, so that attempt sees the unload.
+
+The app trusted whichever process came to own org.kde.KWin, on every
+desktop. Outside Plasma no KWin holds that name, so any session-bus
+client could claim it and report false windows to the terminal shortcut
+and the paste lock. The watch now runs only in a Plasma session, and a
+load that fails drops the trusted sender again.
+
+The bus tests used gio::TestDBus, which sets DBUS_SESSION_BUS_ADDRESS
+with g_setenv while other test threads read the environment; repeated
+runs printed a GLib critical about once in seven. Each test now starts
+its own dbus-daemon and leaves the environment alone.
+
+KWin's unloadScript only calls deleteLater on the script, which leaves
+KWin's list once KWin is back in its event loop. A busy KWin that handles
+a timed-out loadScript, the unload and the next attempt's isScriptLoaded
+in one pass still found the name, so the load kept it as a leftover and
+the app got no focus reports until KWin restarted. The loader now keeps
+the names it may have loaded across attempts and never takes them for a
+leftover, and after unloading asks isScriptLoaded until they are gone,
+for up to the call timeout; a name still loaded is passed over for the
+next one. The fake KWin in the tests drops unloaded scripts late, as
+KWin does.
+
+Restricting KWin to Plasma sessions also dropped KWin as the window
+manager of other desktops such as LXQt, where Konsole was recognized
+through the script. Outside Plasma the owner of org.kde.KWin now counts
+when its process runs a root-owned kwin_x11 or kwin_wayland, so a
+program of the user that claims the name is still refused.
+

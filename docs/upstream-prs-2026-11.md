@@ -120,11 +120,39 @@ A workflow of a first-time contributor may also wait for the maintainer's approv
 
 `tools/restack.sh` rebased the eleven branches on `7c52d44`, one after the other, with the generated files regenerated and every check of the list above run again for each; `tools/repair.sh` does the same from a given branch on. One conflict, in the README's layout table (`pr/06`), solved by hand. Three checks were ended from outside while they ran (a `flatpak kill` of the app's ID) and left `pr/07` without its regenerated files; they were repeated, and the script now amends nothing unless the tests finished. The old tips are kept as `old/<branch>`. The fork's `dbus-proxy-before-0.1.6` was updated to the rebased `pr/01`.
 
-## The other session's series
+## The other session's series, taken over
 
-`fix-existing-bugs` was reported done on 2026-11-30 at `c25131e`: 29 commits after `c547289` (4630 lines in 42 files), among them the settings follow-up (`6f88352`), entries 1.1 to 1.3 and 6.5 of the candidates, tray and shell bridge hardening, portal paste, plugin processes, realtime, the KWin script, portal hotkeys and Esc, sounds, test tools, a timing line and faster X11 pastes.
+`fix-existing-bugs` was reported done on 2026-11-30: 29 commits after `c547289`. The branch is based on upstream `5742a8d` (#47), and upstream gained #48 to #53 since, so a replay here stopped at "Skip plugins that cannot run here, and say why", which is what upstream's `Incompatible` listing now does. That session then rebased its commits itself, in its own worktree `/home/free/typewhisper-linux-takeover` (branch `takeover/fix-existing-bugs`, tip `bfbce22`, on the then `pr/10-settings`):
 
-It is not in the stack yet. The branch is based on upstream `5742a8d` (#47), and upstream gained #48 to #53 since. A replay on `pr/10-settings` went through eight commits, met a doc conflict in `tw-plugin-host` and stopped at `6f8ea79` ("Skip plugins that cannot run here, and say why"), which conflicts in four files and looks like what upstream's `Incompatible` listing now does. That session was asked to rebase its 29 commits itself, in a worktree of its own (`/home/free/typewhisper-linux-takeover`, branch `takeover/fix-existing-bugs`, from `pr/10-settings`), to drop what upstream has, and to report. The pull request branches for it are cut after that; the planned groups are in the message and follow its topics.
+- "Skip plugins that cannot run here" shrank to "Skip plugins whose ID is no folder name, and put pre-releases first": what upstream has was left out (host version, architecture and protocol checks, the list on Discover, its texts); `is_valid_plugin_id`, `plugin_folder_name` in `plugin_data_path` and `compare_versions` with pre-releases stay. A manifest with such an ID is skipped with a log line and is not listed as `Incompatible`; the maintainer may want it listed.
+- "Blame a plugin that cannot run only when it is a speech engine" fell away with the part it corrected.
+- Its changes to `docs/x11-2026-11.md` were left out there and come with the docs branch, which takes the file as `fix-existing-bugs` has it.
+- New: "Bind the hotkeys again when the desktop closes their session" (candidate 2.1), not tried against a real portal, as Cinnamon has no GlobalShortcuts.
+- Its README sentences applied without conflict and were not read against the README text of #49 to #53.
+- It checked on that base: fmt, clippy and tests for the whole workspace (tw-platform 210, app 353, plugin host 23), 33 X11 tests against the real display, translations, cargo sources, licenses, shellcheck, ruff, tool tests. Not the Flatpak build.
+
+Here the 29 commits were reordered by topic without a conflict (`pr/takeover-ordered`, the same tree as its tip), the settings follow-up was folded into `pr/10-settings`, and twelve branches were cut with `tools/assemble2.sh` from `tools/groups2.txt`. Each was regenerated and passed, for the first time for the whole workspace: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (with `WHISPER_DONT_GENERATE_BINDINGS=1`, `GGML_NATIVE=OFF`, `GGML_CCACHE=OFF`), translations, cargo sources, licenses, ruff and the tool tests. The translations of its new texts were added to `tools/compendium/`.
+
+| # | Branch | Commit | Title | Files, lines | Description check without media |
+| --- | --- | --- | --- | --- | --- |
+| 10 | `pr/10-settings` | `d037b09` | (bug) Never write over a settings file the app could not read (with "Refuse lists built on settings the app could not read") | 14, +1132 −112 | needs screenshots (the notice in `window.rs`) |
+| 11 | `pr/11-shell-bridge-tray` | `6fe97b8` | (bug) Accept shell bridge calls only from the extension and KWin, and refuse malformed tray calls | 6, +257 −50 | flagged (`shell_bridge.rs`, `tray.rs`); likely the tick |
+| 12 | `pr/12-portal-paste` | `0981b63` | (bug) Restore the clipboard after a failed portal paste and run pastes one at a time | 2, +351 −52 | passes |
+| 13 | `pr/13-plugin-processes` | `552263c` | (bug) Stop a plugin together with every process it started | 6, +349 −23 | passes |
+| 14 | `pr/14-realtime-limit` | `14167d2` | (bug) Open a Realtime session within the host's time limit | 6, +285 −53 | passes |
+| 15 | `pr/15-kwin-script` | `75fbc1b` | (bug) Load the KWin script into every KWin that owns its name | 5, +1184 −85 | flagged (`kwin_script.rs`); likely the tick |
+| 16 | `pr/16-portal-hotkeys` | `c720a16` | (bug) Bind the hotkeys again when the desktop closes their session or loses a release | 12, +787 −80 | flagged (`hotkeys.rs`, `pages/advanced.rs`); Advanced changes a text |
+| 17 | `pr/17-sound-paths` | `0a6f1cb` | (bug) Keep custom and theme sounds inside their folders | 3, +173 −13 | flagged (`sounds.rs`) |
+| 18 | `pr/18-parakeet-threads` | `cb66cb4` | (bug) Bound the Parakeet thread count like whisper.cpp's | 1, +1 −1 | passes |
+| 19 | `pr/19-test-tools` | `39dfcb9` | (chore) Check the test plugin host's manifest and give every test target its own window | 4, +48 −10 | passes |
+| 20 | `pr/20-timing-line` | `8f9bca6` | (chore) Log one timing line per dictation | 4, +101 −7 | flagged (`timing.rs`); likely the tick |
+| 21 | `pr/21-x11-paste-end` | `1725b44` | (perf) End X11 pastes once the app in front fetched the text | 3, +186 −21 | needs the measurement table; the numbers are in the commit message |
+| 22 | `pr/22-ptyxis` | `2f28cb7` | (bug) Recognize Ptyxis from Flathub as a terminal | 1, +2 | flagged (`terminals.rs`); the tick |
+| 23 | `pr/23-docs` | `69a1885` | (chore) Record how the X11 and AppImage work was decided | 2, +654 −1 | passes |
+
+The docs branch moved from 11 to 23; rows 10 and 11 of the first table are replaced by this one. "Flagged" means the script saw a line that looks like view code; whether something visible changes has to be judged for each before ticking. Descriptions for 11 to 23 are not written yet; the commit messages (`msg-<branch>.txt` in the notes folder) hold their content.
+
+What meets what: `pr/16` changes `hear_hotkeys` and `bind_hotkeys` and so conflicts with `fix/resume-empty-list`; `pr/17` and `fix/sound-stream-ended` change `sound.rs`; `pr/18` is entry 6.5; `pr/12` covers 1.1 and 1.2; `pr/22` is 1.3; `pr/16` is 2.1. `pr/21` and `pr/20` change `stop_recording`, as `fix/short-press` and `fix/preroll-forget` do.
 
 ## State of pull request 1
 

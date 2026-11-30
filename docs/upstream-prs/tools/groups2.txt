@@ -1,0 +1,12 @@
+11-shell-bridge-tray|c9e3963|088a1eb db1a6ac c9e3963|(bug) Accept shell bridge calls only from the extension and KWin, and refuse malformed tray calls
+12-portal-paste|bec7b76|09d08b5 5128bbd bec7b76|(bug) Restore the clipboard after a failed portal paste and run pastes one at a time
+13-plugin-processes|2666ad3|f0d82c6 289243e 825e698 2666ad3|(bug) Stop a plugin together with every process it started
+14-realtime-limit|2556291|6bf08fb 2556291|(bug) Open a Realtime session within the host's time limit
+15-kwin-script|7e1fab4|c54efff 4eba8d4 7e1fab4|(bug) Load the KWin script into every KWin that owns its name
+16-portal-hotkeys|584139d|71167c5 d590af5 d7d88ae 32197f8 584139d|(bug) Bind the hotkeys again when the desktop closes their session or loses a release
+17-sound-paths|6ada18e|6ada18e|(bug) Keep custom and theme sounds inside their folders
+18-parakeet-threads|f4faf39|f4faf39|(bug) Bound the Parakeet thread count like whisper.cpp's
+19-test-tools|a0ac47a|1bd3108 a0ac47a|(chore) Check the test plugin host's manifest and give every test target its own window
+20-timing-line|9075375|9075375|(chore) Log one timing line per dictation
+21-x11-paste-end|31e65fd|f3bfdfe 31e65fd|(perf) End X11 pastes once the app in front fetched the text
+22-ptyxis|a7f5493|a7f5493|(bug) Recognize Ptyxis from Flathub as a terminal
