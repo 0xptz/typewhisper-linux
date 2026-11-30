@@ -198,6 +198,14 @@ packages that install into `/usr/lib/typewhisper/plugins`.
 [docs/plugin-catalog.md](docs/plugin-catalog.md) describes the catalog, the
 checks of a download, and the build without downloads for Flathub.
 
+Each plugin runs in a process group of its own. A plugin that does not answer
+in time, or that is still running a moment after the app asked it to shut
+down, is stopped with its whole group, so a wrapper script that starts the
+engine without `exec`, and any helper the plugin started, are stopped too. A
+plugin that leaves its group with `setsid` is not. Pressing Ctrl+C in the
+terminal that started the app no longer reaches the plugins directly; they
+end when the app quits and their input closes.
+
 A plugin that needs settings, such as the API key of a cloud service, gets them
 from the app over the same connection and stores nothing itself. The app keeps
 the keys in the desktop's keyring: GNOME Keyring or KWallet through the Secret
