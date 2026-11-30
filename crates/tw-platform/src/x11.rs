@@ -1262,7 +1262,7 @@ fn read_clipboard(limit: u64, idle: Duration, total: Duration) -> Option<Snapsho
     let mut order = crate::insert::read_order(&names).into_iter();
     for index in order.by_ref() {
         let name = names[index];
-        if png_read && crate::insert::is_reencoded_image(name) {
+        if crate::insert::skips(name, png_read) {
             continue;
         }
         match read(window, targets[index], limit - used) {
@@ -1302,7 +1302,7 @@ fn read_clipboard(limit: u64, idle: Duration, total: Duration) -> Option<Snapsho
     dropped.extend(
         order
             .map(|index| names[index])
-            .filter(|name| !(png_read && crate::insert::is_reencoded_image(name))),
+            .filter(|name| !crate::insert::skips(name, png_read)),
     );
     let _ = connection.destroy_window(window);
     let _ = connection.flush();

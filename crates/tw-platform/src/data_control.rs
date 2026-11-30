@@ -50,9 +50,9 @@ pub async fn available() -> bool {
     *AVAILABLE.get_or_init(|| found)
 }
 
-/// Reads the types the clipboard offers, `limit` bytes at most, but not the
-/// images encoded from an `image/png` in the same offer (see
-/// [`crate::insert::keep`]). `Some(empty)` for an empty clipboard. A type
+/// Reads the types the clipboard offers in [`crate::insert::read_order`],
+/// `limit` bytes at most, but not the images encoded from an `image/png` it
+/// read (see [`crate::insert::skips`]). `Some(empty)` for an empty clipboard. A type
 /// whose read fails or that does not fit in what is left of `limit` is left
 /// out as a whole, so a restored clipboard may lack a rich format.
 /// Data-control has no refusal: an owner that refuses sends nothing, which
@@ -71,11 +71,12 @@ pub async fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
             return Some(Vec::new());
         }
         let names: Vec<&str> = mimes.iter().map(String::as_str).collect();
-        let keep = crate::insert::keep(&names);
-        let mut saved = Snapshot::new();
+        let mut saved = Vec::new();
         let mut total = 0u64;
-        for (mime, keep) in mimes.iter().zip(keep) {
-            if !keep {
+        let mut png_read = false;
+        for index in crate::insert::read_order(&names) {
+            let mime = &mimes[index];
+            if crate::insert::skips(mime, png_read) {
                 continue;
             }
             let read = paste::get_contents(
@@ -88,7 +89,8 @@ pub async fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
             match read {
                 Ok(bytes) => {
                     total += bytes.len() as u64;
-                    saved.push((mime.clone(), bytes));
+                    png_read |= mime.eq_ignore_ascii_case(crate::insert::PNG);
+                    saved.push((index, mime.clone(), bytes));
                 }
                 Err(Unread::Failed | Unread::TooLarge) => {
                     eprintln!("typewhisper: the clipboard is restored without {mime}");
@@ -98,7 +100,7 @@ pub async fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
             }
         }
         // Restoring nothing would empty a clipboard that has content.
-        (!saved.is_empty()).then_some(saved)
+        (!saved.is_empty()).then(|| crate::insert::in_offer_order(saved))
     })
     .await
     .flatten()

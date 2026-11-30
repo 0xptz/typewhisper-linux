@@ -183,6 +183,18 @@ pub fn make_app_files_private() {
     }
 }
 
+/// Whether `signal` is ignored, as `nohup` leaves SIGHUP for the program it
+/// starts. A handler installed for it, such as GLib's Unix signal source,
+/// would replace that choice, so the caller leaves such a signal alone.
+pub fn signal_ignored(signal: i32) -> bool {
+    let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    // SAFETY: a null new action only reads the current one into `current`.
+    let read = unsafe { libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr()) };
+    // SAFETY: sigaction filled `current` when it returned 0, and zeroed
+    // memory is a valid sigaction otherwise.
+    read == 0 && unsafe { current.assume_init() }.sa_sigaction == libc::SIG_IGN
+}
+
 /// The XDG base directory spec treats empty and relative values as unset.
 /// A missing base folder is created with the umask's mode, as before; the
 /// app's folder in it is the user's alone.
@@ -204,6 +216,17 @@ fn app_dir(base: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sees_an_ignored_signal() {
+        // SIGURG is ignored by default and nothing in the tests handles it.
+        // SAFETY: setting a disposition changes no memory.
+        let before = unsafe { libc::signal(libc::SIGURG, libc::SIG_IGN) };
+        assert!(super::signal_ignored(libc::SIGURG));
+        unsafe { libc::signal(libc::SIGURG, libc::SIG_DFL) };
+        assert!(!super::signal_ignored(libc::SIGURG));
+        unsafe { libc::signal(libc::SIGURG, before) };
+        assert!(!super::signal_ignored(-1));
+    }
     use std::os::unix::fs::PermissionsExt;
 
     #[test]

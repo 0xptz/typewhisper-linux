@@ -657,11 +657,15 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     // GApplication catches no signal, so `kill`, Ctrl+C in a terminal or the
     // end of the session would skip the cleanup above and leave volumes
     // ducked, players paused and the clipboard to vanish. SIGKILL cannot be
-    // caught.
+    // caught. A signal the app was started to ignore, such as SIGHUP under
+    // `nohup`, stays ignored: GLib's handler would replace that.
     const SIGHUP: i32 = 1;
     const SIGINT: i32 = 2;
     const SIGTERM: i32 = 15;
     for signal in [SIGTERM, SIGINT, SIGHUP] {
+        if tw_platform::signal_ignored(signal) {
+            continue;
+        }
         glib_unix::unix_signal_add_local(
             signal,
             glib::clone!(

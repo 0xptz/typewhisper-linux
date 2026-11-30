@@ -2599,6 +2599,7 @@ dependencies = [
  "async-io",
  "futures-util",
  "gettext-rs",
+ "libc",
  "libpulse-binding",
  "oo7",
  "rustix",
