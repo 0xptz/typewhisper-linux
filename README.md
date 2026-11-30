@@ -52,6 +52,13 @@ on GNOME through the GNOME Shell extension, on other desktops through a second
 portal session that holds Esc only while the dictation runs. Pausing the hotkeys
 from the status menu frees their keys until they are resumed.
 
+X11 sessions, such as Cinnamon, MATE and XFCE, have neither the RemoteDesktop nor
+the GlobalShortcuts portal. There the app does without them: it puts the text on
+the clipboard itself, presses the paste keys through the XTEST extension and
+grabs its keys on the X server. Hybrid gets Ctrl+Alt+D and Esc cancels a running
+dictation; the other hotkeys have no key, as the desktop has no settings for
+them. A key that another app holds stays with that app.
+
 ## Layout
 
 | Path | Contents |
