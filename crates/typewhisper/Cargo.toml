@@ -28,6 +28,8 @@ ureq = "3"
 # Both are in Cargo.lock already, for sherpa-onnx and the Parakeet plugin.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 sha2 = { version = "0.11", optional = true }
+# Quitting cleanly on SIGTERM, SIGINT and SIGHUP; glib 0.22 has no Unix signals.
+glib-unix = "0.22"
 
 [features]
 default = ["plugin-downloads"]
