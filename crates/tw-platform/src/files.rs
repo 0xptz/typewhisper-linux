@@ -138,12 +138,56 @@ pub fn link_target(path: &Path) -> PathBuf {
 /// `<name>.<tag>-<yyyymmddThhmmssZ>` next to it, with `-1`, `-2` and so on
 /// added when that name is taken, so that an earlier copy is never
 /// replaced. Gives the new path. The file keeps its mode. A link is moved
-/// itself, not its target.
+/// itself, not its target: see [`copy_aside`] for that.
 pub fn set_aside(path: &Path, tag: &str) -> io::Result<PathBuf> {
     set_aside_at(path, tag, std::time::SystemTime::now())
 }
 
 fn set_aside_at(path: &Path, tag: &str, time: std::time::SystemTime) -> io::Result<PathBuf> {
+    // The app runs once per user, so nothing takes the name between the
+    // look and the rename.
+    place_aside(path, tag, time, |aside| match fs::symlink_metadata(aside) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(path, aside),
+        Err(error) => Err(error),
+        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+    })
+}
+
+/// Copies `source` to an aside name for `beside`, as [`set_aside`] would
+/// name it, and leaves `source` as it is. For the target of a link: moving
+/// the link would leave a regular file in its place at the next save, and
+/// moving the target would leave the link pointing nowhere. The copy keeps
+/// the mode of `source`. Gives the new path.
+pub fn copy_aside(source: &Path, beside: &Path, tag: &str) -> io::Result<PathBuf> {
+    let mut from = File::open(source)?;
+    let mode = from.metadata()?.permissions().mode() & 0o7777;
+    place_aside(beside, tag, std::time::SystemTime::now(), |aside| {
+        let mut to = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(aside)?;
+        let copied = (|| {
+            io::copy(&mut from, &mut to)?;
+            // The umask may have taken bits from the mode.
+            to.set_permissions(Permissions::from_mode(mode))?;
+            to.sync_all()
+        })();
+        if copied.is_err() {
+            let _ = fs::remove_file(aside);
+        }
+        copied
+    })
+}
+
+/// Tries `place` on `<name of path>.<tag>-<stamp>`, then with `-1`, `-2`
+/// and so on, while it reports the name as taken.
+fn place_aside(
+    path: &Path,
+    tag: &str,
+    time: std::time::SystemTime,
+    mut place: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     let name = path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -157,15 +201,10 @@ fn set_aside_at(path: &Path, tag: &str, time: std::time::SystemTime) -> io::Resu
             aside.push(format!("-{n}"));
         }
         let aside = path.with_file_name(aside);
-        // The app runs once per user, so nothing takes the name between the
-        // look and the rename.
-        match fs::symlink_metadata(&aside) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                fs::rename(path, &aside)?;
-                return Ok(aside);
-            }
+        match place(&aside) {
+            Ok(()) => return Ok(aside),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
-            Ok(_) => {}
         }
     }
     unreachable!("a free name is found before the counter runs out")
@@ -445,6 +484,32 @@ mod tests {
         assert_eq!(fs::read_to_string(&asides[2]).unwrap(), "third");
         assert_eq!(mode(&asides[1]), 0o600);
         assert!(set_aside(&path, "broken").is_err());
+    }
+
+    #[test]
+    fn copies_a_file_aside_and_leaves_it() {
+        let folder = Folder::new("copy-aside");
+        let source = folder.0.join("dotfiles.json");
+        fs::write(&source, "broken,").unwrap();
+        fs::set_permissions(&source, Permissions::from_mode(0o640)).unwrap();
+        let beside = folder.0.join("settings.json");
+        let first = copy_aside(&source, &beside, "broken").unwrap();
+        let second = copy_aside(&source, &beside, "broken").unwrap();
+        assert_ne!(first, second);
+        for aside in [&first, &second] {
+            assert_eq!(aside.parent(), Some(folder.0.as_path()));
+            assert!(
+                aside
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("settings.json.broken-")
+            );
+            assert_eq!(fs::read_to_string(aside).unwrap(), "broken,");
+            assert_eq!(mode(aside), 0o640);
+        }
+        assert_eq!(fs::read_to_string(&source).unwrap(), "broken,");
+        assert!(copy_aside(&folder.0.join("gone"), &beside, "broken").is_err());
     }
 
     #[test]
