@@ -18,6 +18,8 @@ pub enum EscapeNote {
     NoKey,
     /// Another global shortcut of KDE Plasma has Esc.
     Taken,
+    /// In an X11 session, another app grabbed Esc before the app could.
+    TakenByApp,
 }
 
 pub struct AdvancedPage {
@@ -125,6 +127,9 @@ impl AdvancedPage {
             ),
             EscapeNote::Taken => tr(
                 "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels.",
+            ),
+            EscapeNote::TakenByApp => tr(
+                "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels.",
             ),
         };
         self.cancellation.set_subtitle(&format!("{note} {choices}"));

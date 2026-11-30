@@ -1437,6 +1437,10 @@ msgstr "Die Arbeitsumgebung hat dem Abbrechen mit Esc keine Taste zugewiesen. We
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr "Ein anderes Tastenkürzel in den Tastatureinstellungen der Arbeitsumgebung nutzt Esc. Gib Esc dort frei, um damit abzubrechen; das Tastenkürzel „Abbrechen“ bricht weiterhin ab."
 
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
+msgstr "Eine andere App nutzt Esc. Schließe sie, um mit Esc abzubrechen; das Tastenkürzel „Abbrechen“ bricht weiterhin ab."
+
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"
 msgstr "Standard-Engine"

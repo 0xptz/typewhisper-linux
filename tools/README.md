@@ -22,7 +22,7 @@ uses and drive the session for tests:
 | `screenshot.py` | Screenshot through the Screenshot portal |
 | `feed_mic.py` | Play a WAV file into a virtual microphone in real time |
 | `x11_keys.py` | X11: press key combinations through XTEST, in the hotkeys' format (`CTRL+ALT+t`, `--hold 2 F9`); host `python3 -I`, needs only libX11 and libXtst |
-| `x11_clipboard.py` | X11: the clipboard's owner and each target's size and whether it came by INCR, the owner of `CLIPBOARD_MANAGER`, or hold an image as GTK 3 apps do (`targets`, `manager`, `own-image <file>`; host `python3 -I`, needs python-xlib) |
+| `x11_clipboard.py` | X11: the clipboard's owner and each target's size and whether it came by INCR, the owner of `CLIPBOARD_MANAGER`, or hold an image as GTK 3 apps do (`targets`, `manager`, `own-image <file>`; host `python3 -I`, needs python-xlib, and PyGObject with GTK 3 for `own-image`) |
 
 `dev/install-dev.sh` installs a development build for the current user: a `.desktop`
 file pointing at the build, which the portals need, and the Parakeet plugin.

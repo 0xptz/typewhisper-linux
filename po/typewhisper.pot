@@ -1437,6 +1437,10 @@ msgstr ""
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr ""
 
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
+msgstr ""
+
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"
 msgstr ""

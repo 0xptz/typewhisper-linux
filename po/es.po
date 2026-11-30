@@ -1437,6 +1437,10 @@ msgstr "El escritorio no asignó ninguna tecla para cancelar con Esc. Asigna una
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr "Otro atajo de los ajustes de teclado del escritorio usa Esc. Libera Esc allí para cancelar con ella; el atajo Cancelar sigue cancelando."
 
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
+msgstr "Otra app usa Esc. Ciérrala para cancelar con Esc; el atajo Cancelar sigue cancelando."
+
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"
 msgstr "Motor predeterminado"
