@@ -198,17 +198,31 @@ fn is_sound(path: &Path) -> bool {
         .is_some_and(|e| EXTENSIONS.contains(&e.to_lowercase().as_str()))
 }
 
+/// Whether `name` can be a custom sound: one visible file name of a type the
+/// app plays. The list, the import and the playback all ask this, so that a
+/// saved choice, which may be synced from another computer, plays only what
+/// the list could offer; `../` or an absolute path would leave the folder.
+/// Hidden files, such as an import in progress, are never sounds.
+fn is_custom_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['/', '\0'])
+        && is_sound(Path::new(name))
+}
+
+/// The file of the custom sound `name` in `folder`, if the name can be one.
+fn custom_path(folder: &Path, name: &str) -> Option<PathBuf> {
+    is_custom_name(name).then(|| folder.join(name))
+}
+
 /// The custom sounds in `folder`, by name.
 pub fn custom_sounds(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .into_iter()
         .flatten()
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && is_sound(path))
-        .filter_map(|path| Some(path.file_name()?.to_str()?.to_owned()))
-        // Hidden files, such as an import in progress, are not offered.
-        .filter(|name| !name.starts_with('.'))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| custom_path(folder, name).is_some_and(|path| path.is_file()))
         .collect();
     names.sort();
     names
@@ -219,11 +233,15 @@ pub fn custom_sounds(folder: &Path) -> Vec<String> {
 /// is checked, not the original, and replaces the sound only then, so that
 /// what is checked is what is kept. It reads and writes files, so it runs
 /// off the main thread.
+///
+/// A hidden file, such as `.chime.wav`, is added without its leading dots:
+/// names with them are kept for imports in progress.
 pub fn import(source: &Path, folder: &Path) -> Result<String, String> {
     let name = source
         .file_name()
         .and_then(|n| n.to_str())
-        .filter(|_| is_sound(source))
+        .map(|n| n.trim_start_matches('.'))
+        .filter(|n| is_custom_name(n))
         .ok_or_else(|| tr("This file type is not supported."))?
         .to_owned();
     tw_platform::files::create_private_folder(folder).map_err(|e| e.to_string())?;
@@ -361,12 +379,17 @@ impl Library {
                 .map(|b| Clip::from_wav(b.wav)),
             Choice::System(name) => sound::theme_sound(&self.folders, &self.theme, name)
                 .map(|path| Clip::from_file(&path)),
-            Choice::Custom(name) => self
-                .custom
-                .as_ref()
-                .map(|folder| folder.join(name))
-                .filter(|path| path.is_file())
-                .map(|path| Clip::from_file(&path)),
+            Choice::Custom(name) => match self.custom.as_deref() {
+                // A missing file plays nothing, as on macOS.
+                Some(folder) => custom_path(folder, name)
+                    .map(|path| path.is_file().then(|| Clip::from_file(&path)))
+                    .unwrap_or_else(|| {
+                        Some(Err(
+                            "not a sound file in the folder of custom sounds".to_owned()
+                        ))
+                    }),
+                None => None,
+            },
             Choice::None => None,
         };
         let clip = match decoded {
@@ -545,6 +568,88 @@ mod tests {
         let text = dir.join("song.txt");
         std::fs::write(&text, "").unwrap();
         assert!(import(&text, &folder).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn custom_sounds_stay_in_their_folder() {
+        let folder = Path::new("/data/sounds");
+        for name in [
+            "../x.wav",
+            "/etc/x.wav",
+            "a/b.wav",
+            "a.wav/",
+            "./a.wav",
+            "..",
+            ".",
+            ".hidden.wav",
+            ".import-a.wav",
+            "",
+            "x.txt",
+            "x.m4a",
+            "a\0.wav",
+        ] {
+            assert_eq!(custom_path(folder, name), None, "{name:?}");
+        }
+        for name in ["chime.wav", "b.WAV", "a:b.wav", "my sound.ogg"] {
+            assert_eq!(custom_path(folder, name), Some(folder.join(name)));
+        }
+    }
+
+    #[test]
+    fn plays_no_custom_sound_from_outside_its_folder() {
+        let dir = std::env::temp_dir().join(format!("tw-sound-escape-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("sounds");
+        std::fs::create_dir_all(&folder).unwrap();
+        let wav = BUNDLED[0].wav;
+        std::fs::write(dir.join("outside.wav"), wav).unwrap();
+        std::fs::write(folder.join(".import-a.wav"), wav).unwrap();
+        std::fs::write(folder.join("x.m4a"), wav).unwrap();
+        std::fs::write(folder.join("b.WAV"), wav).unwrap();
+        let mut library = Library {
+            custom: Some(folder),
+            theme: "freedesktop".into(),
+            folders: Vec::new(),
+            clips: HashMap::new(),
+        };
+        let outside = dir.join("outside.wav");
+        for stored in [
+            "custom:../outside.wav".to_owned(),
+            format!("custom:{}", outside.display()),
+            "custom:.import-a.wav".to_owned(),
+            "custom:x.m4a".to_owned(),
+            "custom:missing.wav".to_owned(),
+        ] {
+            let choice = Choice::from_stored(&stored);
+            assert!(library.clip(&choice).is_none(), "{stored}");
+            // The saved choice itself stays as it is, for the other apps.
+            assert_eq!(choice.stored(), stored);
+        }
+        assert!(library.clip(&Choice::Custom("b.WAV".into())).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn imports_hidden_files_without_their_dots() {
+        let dir = std::env::temp_dir().join(format!("tw-import-dots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("sounds");
+        let wav = BUNDLED[0].wav;
+        for (source, stored) in [
+            (".chime.wav", "chime.wav"),
+            (".import-x.wav", "import-x.wav"),
+        ] {
+            let path = dir.join(source);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&path, wav).unwrap();
+            assert_eq!(import(&path, &folder).as_deref(), Ok(stored));
+            assert!(folder.join(stored).is_file());
+        }
+        let dotted = dir.join("..wav");
+        std::fs::write(&dotted, wav).unwrap();
+        assert!(import(&dotted, &folder).is_err());
+        assert_eq!(custom_sounds(&folder), ["chime.wav", "import-x.wav"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
