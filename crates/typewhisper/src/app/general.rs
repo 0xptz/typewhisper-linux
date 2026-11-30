@@ -191,8 +191,12 @@ pub(crate) fn follow_autostart() {
     if autostart::sandboxed() {
         return;
     }
-    let Ok(program) = tw_platform::executable() else {
-        return;
+    let program = match tw_platform::executable() {
+        Ok(program) => program,
+        Err(error) => {
+            eprintln!("typewhisper: Launch at Login could not be checked: {error}");
+            return;
+        }
     };
     match AutostartFile::new(APP_ID).and_then(|file| file.follow(&program)) {
         Ok(Follow::Moved { from }) => eprintln!(

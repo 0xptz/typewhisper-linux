@@ -80,33 +80,52 @@ fn write_private_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let temporary = temporary_path(path)?;
+    write_through(&temporary_path(path)?, path, write)
+}
+
+/// Writes `temporary` and renames it to `path`.
+fn write_through(
+    temporary: &Path,
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
     let written = (|| {
-        // One that a crash left behind may be readable by others.
-        match fs::remove_file(&temporary) {
+        // One that a crash of a process with this pid left behind may be
+        // readable by others.
+        match fs::remove_file(temporary) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        let mut file = create_private_file(&temporary)?;
+        let mut file = create_private_file(temporary)?;
         write(&mut file)?;
         file.sync_all()?;
-        fs::rename(&temporary, path)
+        fs::rename(temporary, path)
     })();
     if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(temporary);
     }
     written
 }
 
-/// `settings.json` gives `settings.json.tmp`.
+/// `settings.json` gives `settings.json.<pid>-<n>.tmp`, a name of this
+/// process and this write alone. Two processes, or two threads, writing the
+/// same file at once then each rename a whole file of their own, and the
+/// last one wins, rather than one removing or renaming the other's half
+/// written file.
 fn temporary_path(path: &Path) -> io::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     let mut name = OsString::from(path.file_name().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{} has no file name", path.display()),
         )
     })?);
-    name.push(".tmp");
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
     Ok(path.with_file_name(name))
 }
 
@@ -187,7 +206,7 @@ mod tests {
         write_private(&path, b"new").unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
         assert_eq!(mode(&path), 0o600);
-        assert!(!folder.0.join("settings.json.tmp").exists());
+        assert_eq!(leftovers(&folder.0), 0);
     }
 
     #[test]
@@ -201,7 +220,7 @@ mod tests {
         copy_private(&source, &path).unwrap();
         assert_eq!(fs::read(&path).unwrap(), vec![7u8; 200_000]);
         assert_eq!(mode(&path), 0o600);
-        assert!(!folder.0.join("copy.ogg.tmp").exists());
+        assert_eq!(leftovers(&folder.0), 0);
         assert!(copy_private(&folder.0.join("missing"), &path).is_err());
     }
 
@@ -210,16 +229,47 @@ mod tests {
         let folder = Folder::new("temporary");
         let path = folder.0.join("hotkeys.json");
         let temporary = temporary_path(&path).unwrap();
-        assert_eq!(temporary, folder.0.join("hotkeys.json.tmp"));
+        let name = temporary.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(&format!("hotkeys.json.{}-", std::process::id())));
+        assert!(name.ends_with(".tmp"));
+        assert_ne!(temporary_path(&path).unwrap(), temporary);
         let file = create_private_file(&temporary).unwrap();
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         drop(file);
 
         // One left by a crash, readable by others, is not reused.
         fs::set_permissions(&temporary, Permissions::from_mode(0o644)).unwrap();
-        write_private(&path, b"{}").unwrap();
+        write_through(&temporary, &path, |file| file.write_all(b"{}")).unwrap();
         assert_eq!(mode(&path), 0o600);
-        assert!(!temporary.exists());
+        assert_eq!(leftovers(&folder.0), 0);
+    }
+
+    fn leftovers(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .count()
+    }
+
+    #[test]
+    fn writers_at_the_same_time_leave_a_whole_file() {
+        let folder = Folder::new("race");
+        let path = folder.0.join("app.desktop");
+        let contents: Vec<Vec<u8>> = (0..8u8).map(|n| vec![b'a' + n; 64 * 1024]).collect();
+        std::thread::scope(|scope| {
+            for bytes in &contents {
+                let path = &path;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        write_private(path, bytes).unwrap();
+                    }
+                });
+            }
+        });
+        let written = fs::read(&path).unwrap();
+        assert!(contents.contains(&written));
+        assert_eq!(leftovers(&folder.0), 0);
     }
 
     #[test]
@@ -229,9 +279,10 @@ mod tests {
         fs::write(&outside, "keep").unwrap();
         fs::set_permissions(&outside, Permissions::from_mode(0o644)).unwrap();
         let path = folder.0.join("token");
-        std::os::unix::fs::symlink(&outside, temporary_path(&path).unwrap()).unwrap();
+        let temporary = temporary_path(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &temporary).unwrap();
 
-        write_private(&path, b"secret").unwrap();
+        write_through(&temporary, &path, |file| file.write_all(b"secret")).unwrap();
         assert_eq!(fs::read_to_string(&outside).unwrap(), "keep");
         assert_eq!(mode(&outside), 0o644);
         assert_eq!(fs::read_to_string(&path).unwrap(), "secret");
