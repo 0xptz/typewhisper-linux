@@ -76,6 +76,8 @@ const PARAKEET: &str = "com.typewhisper.parakeet";
 const PARAKEET_NAME: &str = "NVIDIA Parakeet";
 /// Shorter recordings are treated as accidental presses.
 const MIN_SAMPLES: usize = SAMPLE_RATE as usize / 4;
+/// The same quarter of a second, for the time between start and stop.
+const MIN_RECORDING: Duration = Duration::from_millis(250);
 
 const MODEL_SUMMARY: &str = n_("Runs offline with no API key.");
 const CLOUD_MODEL_SUMMARY: &str = n_("Runs in the cloud with your API key.");
@@ -3695,6 +3697,7 @@ fn stop_recording(app: Rc<App>) {
     // longer than a moment.
     let loading = matches!(app.setup.borrow().dictation_plugin(), ForDictation::Loading)
         && began.elapsed() >= MODEL_LOADING_REVEAL;
+    let ran = began.elapsed();
     app.set_phase(Phase::Transcribing);
     app.indicator(
         "processing",
@@ -3705,7 +3708,7 @@ fn stop_recording(app: Rc<App>) {
         },
     );
     glib::spawn_future_local(async move {
-        let heard = Heard::from_recording(recorder, aggressive).await;
+        let heard = Heard::from_recording(recorder, ran, aggressive).await;
         if heard.is_ok() {
             preroll::recorded(&app);
         }
@@ -3819,10 +3822,12 @@ fn stop_recording(app: Rc<App>) {
 }
 
 impl Heard {
-    /// Stops the recording, and judges it before it goes to the engine, as
-    /// on macOS: its samples, or what it gave without the engine.
+    /// Stops the recording, which ran for `ran` until its stop, and judges
+    /// it before it goes to the engine, as on macOS: its samples, or what it
+    /// gave without the engine.
     async fn from_recording(
         recorder: Recorder,
+        ran: Duration,
         aggressive: bool,
     ) -> Result<Result<Vec<f32>, Heard>, CallError> {
         gio::spawn_blocking(move || {
@@ -3830,7 +3835,7 @@ impl Heard {
             let samples = recorded.samples;
             // As on macOS, the input before the microphone gain tells
             // whether there is speech.
-            Ok(if samples.len() < MIN_SAMPLES {
+            Ok(if too_short(ran, samples.len()) {
                 Err(Heard::TooShort)
             } else if silence::no_speech(&samples, recorded.input_peak, aggressive) {
                 Err(Heard::Silent)
@@ -3841,6 +3846,15 @@ impl Heard {
         .await
         .unwrap_or(Err(CallError::Lost))
     }
+}
+
+/// Whether a recording that ran for `ran` and gave `samples` samples was an
+/// accidental press. The time between start and stop decides: the samples
+/// also hold the pre-roll and the tail after the stop, so they alone would
+/// let a tap through. A stream that gave less than the minimum has too
+/// little for the engine however long it ran.
+fn too_short(ran: Duration, samples: usize) -> bool {
+    ran < MIN_RECORDING || samples < MIN_SAMPLES
 }
 
 /// Transcribes a dictation's samples, once the plugin has its model; `shown_for`
@@ -4260,6 +4274,20 @@ mod tests {
         // The desktop may leave it out altogether.
         assert!(!escape_has_key(&[]));
         assert!(!escape_has_key(&[binding("dictate", "Ctrl+Alt+D")]));
+    }
+
+    #[test]
+    fn a_tap_is_too_short_whatever_the_recorder_added() {
+        let second = SAMPLE_RATE as usize;
+        // A tap with the pre-roll and the tail: three quarters of a second
+        // of samples, but the key was down for a moment only.
+        assert!(too_short(Duration::from_millis(40), second * 3 / 4));
+        assert!(too_short(Duration::from_millis(249), second * 3 / 4));
+        assert!(!too_short(Duration::from_millis(250), second * 3 / 4));
+        assert!(!too_short(Duration::from_secs(2), second * 2));
+        // A stream that delivered next to nothing while the key was held.
+        assert!(too_short(Duration::from_secs(2), MIN_SAMPLES - 1));
+        assert!(!too_short(Duration::from_secs(2), MIN_SAMPLES));
     }
 
     #[test]
