@@ -251,10 +251,14 @@ fn play_now(clip: &Clip, name: &str, stopped: &AtomicBool) -> Result<(), String>
     let bytes: Vec<u8> = clip.samples.iter().flat_map(|s| s.to_le_bytes()).collect();
     let frame = spec.frame_size();
     let mut written = 0;
-    while written < bytes.len() {
+    // What is left of a clip that ends within a frame cannot be written.
+    while bytes.len() - written >= frame {
         if stopped.load(Ordering::Acquire) {
             disconnect(&mut stream, &mut context);
             return Ok(());
+        }
+        if stream.get_state() != StreamState::Ready {
+            return Err("the stream ended unexpectedly".into());
         }
         let room = stream.writable_size().unwrap_or(0);
         let size = room.min(bytes.len() - written) / frame * frame;
