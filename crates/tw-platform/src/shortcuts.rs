@@ -388,6 +388,10 @@ fn parse_signal(
 #[derive(Debug, Default)]
 pub struct RepeatFilter {
     held: HashMap<String, Held>,
+    /// The last signal of any shortcut, to learn the timestamps' unit.
+    last: Option<Held>,
+    /// Whether the desktop's timestamps have shown they count milliseconds.
+    millis: bool,
 }
 
 /// How long a held shortcut may go without an `Activated` before the next
@@ -397,8 +401,12 @@ pub struct RepeatFilter {
 /// apart than that. The second on top covers delays on the bus.
 pub const RELEASE_LOST_AFTER: Duration = Duration::from_secs(3);
 
-/// The last `Activated` of a held shortcut: the desktop's timestamp and
-/// when the app took it.
+/// Two signals at least this far apart by arrival show the unit of the
+/// desktop's timestamps; closer ones drown in the jitter of the bus.
+const UNIT_CHECK_AFTER: Duration = Duration::from_millis(100);
+
+/// A shortcut's signal, such as the last `Activated` of a held one: the
+/// desktop's timestamp and when the app took it.
 #[derive(Debug, Clone, Copy)]
 struct Held {
     timestamp: u64,
@@ -407,13 +415,18 @@ struct Held {
 
 impl RepeatFilter {
     /// `down` is true for `Activated`, false for `Deactivated`. `timestamp`
-    /// is the one the signal carries, in milliseconds from an undefined
-    /// base, 0 for none; `at` is when the app took the signal.
+    /// is the one the signal carries, from an undefined base and in a unit
+    /// the portal leaves open, 0 for none; `at` is when the app took the
+    /// signal.
     ///
     /// The gap since the last `Activated` is measured with the desktop's
-    /// timestamps, which a busy main loop does not stretch. KDE sends 0, and
-    /// a timestamp that does not grow can have wrapped or stand still; then
-    /// the gap is measured with `at`.
+    /// timestamps, which a busy main loop does not stretch, once they have
+    /// shown that they count milliseconds: two signals at least
+    /// [`UNIT_CHECK_AFTER`] apart whose timestamps differ by about as much
+    /// as their arrival. The portal gives no unit; GNOME counts
+    /// milliseconds, xdg-desktop-portal-hyprland whole seconds. Until then,
+    /// and where the timestamp is 0 (KDE) or does not grow (wrapped, or
+    /// standing still), the gap is measured with `at`.
     pub fn filter(
         &mut self,
         id: &str,
@@ -421,13 +434,16 @@ impl RepeatFilter {
         timestamp: u64,
         at: Instant,
     ) -> Option<ShortcutEvent> {
+        let now = Held { timestamp, at };
+        if let Some(last) = self.last.replace(now) {
+            self.millis |= counts_millis(last, now);
+        }
         if !down {
             self.held.remove(id);
             return Some(ShortcutEvent::Released);
         }
-        let now = Held { timestamp, at };
         match self.held.insert(id.to_owned(), now) {
-            Some(last) if gap(last, now) <= RELEASE_LOST_AFTER => None,
+            Some(last) if gap(last, now, self.millis) <= RELEASE_LOST_AFTER => None,
             _ => Some(ShortcutEvent::Pressed),
         }
     }
@@ -440,9 +456,22 @@ impl RepeatFilter {
     }
 }
 
+/// Whether two signals' timestamps grew by about as many milliseconds as
+/// passed between their arrival, within a factor of two. Seconds or
+/// microseconds miss that by a factor of a thousand.
+fn counts_millis(last: Held, now: Held) -> bool {
+    let arrival = now.at.saturating_duration_since(last.at);
+    if last.timestamp == 0 || now.timestamp <= last.timestamp || arrival < UNIT_CHECK_AFTER {
+        return false;
+    }
+    let stamped = Duration::from_millis(now.timestamp - last.timestamp);
+    stamped >= arrival / 2 && stamped <= arrival * 2
+}
+
 /// The time between two `Activated` of one shortcut, on one clock.
-fn gap(last: Held, now: Held) -> Duration {
-    if last.timestamp > 0 && now.timestamp > last.timestamp {
+/// `millis` says whether the desktop's timestamps count milliseconds.
+fn gap(last: Held, now: Held, millis: bool) -> Duration {
+    if millis && last.timestamp > 0 && now.timestamp > last.timestamp {
         Duration::from_millis(now.timestamp - last.timestamp)
     } else {
         now.at.saturating_duration_since(last.at)
@@ -896,12 +925,52 @@ mod tests {
     fn a_busy_main_loop_does_not_split_a_held_key() {
         // The repeats are taken late, all at once, but GNOME stamped them
         // 30 ms apart.
+        // The first repeat came in time and showed the unit.
         let mut desk = Desk::new();
         desk.stamped(0, GNOME_CLOCK, PushToTalk, true);
-        desk.stamped(4000, GNOME_CLOCK + 500, PushToTalk, true);
+        desk.stamped(500, GNOME_CLOCK + 500, PushToTalk, true);
         desk.stamped(4000, GNOME_CLOCK + 530, PushToTalk, true);
+        desk.stamped(4000, GNOME_CLOCK + 560, PushToTalk, true);
         desk.stamped(4100, GNOME_CLOCK + 4100, PushToTalk, false);
         assert_eq!(desk.commands, [(0, Start), (4100, Stop)]);
+    }
+
+    #[test]
+    fn timestamps_in_seconds_do_not_stretch_the_window() {
+        // xdg-desktop-portal-hyprland stamps whole seconds: a release lost
+        // for 5 s is 5 apart, which must not read as 5 ms.
+        const SECONDS: u64 = 1_764_500_000;
+        let mut desk = Desk::new();
+        desk.stamped(0, SECONDS, Toggle, true);
+        desk.stamped(5000, SECONDS + 5, Toggle, true);
+        desk.stamped(5100, SECONDS + 5, Toggle, false);
+        assert_eq!(desk.commands, [(0, Start), (5000, Stop)]);
+        // Presses and releases in seconds never pass for milliseconds.
+        for (at, down) in [(5500, true), (6700, false), (9000, true), (12_400, false)] {
+            desk.stamped(at, SECONDS + at / 1000, Hybrid, down);
+        }
+        assert!(!desk.filter.millis);
+        // GNOME's first repeat shows its milliseconds.
+        let mut desk = Desk::new();
+        desk.signal(0, Hybrid, true);
+        desk.signal(500, Hybrid, true);
+        assert!(desk.filter.millis);
+    }
+
+    #[test]
+    fn timestamps_in_microseconds_do_not_split_a_held_key() {
+        // A held key repeated every 30 ms, stamped in microseconds: 30 000
+        // apart, which must not read as 30 s.
+        const MICROS: u64 = 1_764_500_000_000_000;
+        let mut desk = Desk::new();
+        desk.stamped(0, MICROS, PushToTalk, true);
+        let mut at = 500;
+        while at < 2000 {
+            desk.stamped(at, MICROS + at * 1000, PushToTalk, true);
+            at += 30;
+        }
+        desk.stamped(2000, MICROS + 2_000_000, PushToTalk, false);
+        assert_eq!(desk.commands, [(0, Start), (2000, Stop)]);
     }
 
     #[test]
