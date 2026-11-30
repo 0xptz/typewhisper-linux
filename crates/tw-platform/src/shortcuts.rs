@@ -18,7 +18,7 @@ use ashpd::desktop::global_shortcuts::{
 };
 use ashpd::desktop::{CreateSessionOptions, ResponseError, Session};
 use ashpd::zbus::{self, MatchRule, MessageStream, OwnedObjectPath, OwnedVariant};
-use futures_util::{Stream, StreamExt, future};
+use futures_util::{Stream, StreamExt, future, stream};
 
 use crate::i18n::tr;
 
@@ -301,18 +301,37 @@ async fn session_signals(
         .build()?;
     let messages = MessageStream::for_match_rule(rule, connection, None).await?;
     let mut repeats = RepeatFilter::default();
-    Ok(messages.filter_map(move |message| {
-        let signal = message
-            .ok()
-            .and_then(|m| parse_signal(&m, &path, &ids))
-            .and_then(|signal| match signal {
-                Signal::Key(id, event) => repeats
-                    .filter(&id, event == ShortcutEvent::Pressed)
-                    .map(|event| Signal::Key(id, event)),
-                changed => Some(changed),
-            });
-        future::ready(signal)
+    Ok(messages.flat_map(move |message| {
+        let signals = match message.ok().and_then(|m| parse_signal(&m, &path, &ids)) {
+            Some(Parsed::Key(id, event, timestamp)) => repeats
+                .filter(
+                    &id,
+                    event == ShortcutEvent::Pressed,
+                    timestamp,
+                    Instant::now(),
+                )
+                .map(|event| Signal::Key(id, event))
+                .into_iter()
+                .collect(),
+            // GNOME rebinds by taking every key of the session away and
+            // grabbing the new ones, so a key held meanwhile sends no
+            // `Deactivated`: it counts as released here.
+            Some(Parsed::Changed(bindings)) => repeats
+                .release_all()
+                .into_iter()
+                .map(|id| Signal::Key(id, ShortcutEvent::Released))
+                .chain([Signal::Changed(bindings)])
+                .collect(),
+            None => Vec::new(),
+        };
+        stream::iter(signals)
     }))
+}
+
+/// A signal of the session, with the time the desktop stamped on a key's.
+enum Parsed {
+    Key(String, ShortcutEvent, u64),
+    Changed(Vec<Binding>),
 }
 
 /// The session's object path, which its signals carry first. ashpd keeps it
@@ -327,13 +346,13 @@ fn parse_signal(
     message: &zbus::Message,
     path: &OwnedObjectPath,
     ids: &HashSet<String>,
-) -> Option<Signal> {
+) -> Option<Parsed> {
     let header = message.header();
     let member = header.member()?.as_str();
     let body = message.body();
     match member {
         "Activated" | "Deactivated" => {
-            let (session, id, _timestamp, _options): (
+            let (session, id, timestamp, _options): (
                 OwnedObjectPath,
                 String,
                 u64,
@@ -347,12 +366,12 @@ fn parse_signal(
             } else {
                 ShortcutEvent::Released
             };
-            Some(Signal::Key(id, event))
+            Some(Parsed::Key(id, event, timestamp))
         }
         "ShortcutsChanged" => {
             let (session, shortcuts): (OwnedObjectPath, Vec<Shortcut>) = body.deserialize().ok()?;
             (session == *path)
-                .then(|| Signal::Changed(shortcuts.iter().map(Binding::from).collect()))
+                .then(|| Parsed::Changed(shortcuts.iter().map(Binding::from).collect()))
         }
         _ => None,
     }
@@ -360,22 +379,73 @@ fn parse_signal(
 
 /// GNOME repeats `Activated` while a key is held, every 30 ms after half a
 /// second; KDE sends one. Only the first of a run counts as a press.
+///
+/// The portal does not promise a `Deactivated` for every `Activated`: the
+/// lock screen, the overview or a restart of the shell can take a held key
+/// away. A held shortcut therefore counts as released once no `Activated`
+/// came for it for [`RELEASE_LOST_AFTER`], so a lost release costs at most
+/// the press within that time and not every press after it.
 #[derive(Debug, Default)]
 pub struct RepeatFilter {
-    held: HashSet<String>,
+    held: HashMap<String, Held>,
+}
+
+/// How long a held shortcut may go without an `Activated` before the next
+/// one counts as a new press. GNOME repeats a held key after the repeat
+/// delay and then at the repeat interval; GNOME Settings lets the user set
+/// at most 2 s for either, so a held key's `Activated` never lie further
+/// apart than that. The second on top covers delays on the bus.
+pub const RELEASE_LOST_AFTER: Duration = Duration::from_secs(3);
+
+/// The last `Activated` of a held shortcut: the desktop's timestamp and
+/// when the app took it.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    timestamp: u64,
+    at: Instant,
 }
 
 impl RepeatFilter {
-    /// `down` is true for `Activated`, false for `Deactivated`.
-    pub fn filter(&mut self, id: &str, down: bool) -> Option<ShortcutEvent> {
-        if down {
-            self.held
-                .insert(id.to_owned())
-                .then_some(ShortcutEvent::Pressed)
-        } else {
+    /// `down` is true for `Activated`, false for `Deactivated`. `timestamp`
+    /// is the one the signal carries, in milliseconds from an undefined
+    /// base, 0 for none; `at` is when the app took the signal.
+    ///
+    /// The gap since the last `Activated` is measured with the desktop's
+    /// timestamps, which a busy main loop does not stretch. KDE sends 0, and
+    /// a timestamp that does not grow can have wrapped or stand still; then
+    /// the gap is measured with `at`.
+    pub fn filter(
+        &mut self,
+        id: &str,
+        down: bool,
+        timestamp: u64,
+        at: Instant,
+    ) -> Option<ShortcutEvent> {
+        if !down {
             self.held.remove(id);
-            Some(ShortcutEvent::Released)
+            return Some(ShortcutEvent::Released);
         }
+        let now = Held { timestamp, at };
+        match self.held.insert(id.to_owned(), now) {
+            Some(last) if gap(last, now) <= RELEASE_LOST_AFTER => None,
+            _ => Some(ShortcutEvent::Pressed),
+        }
+    }
+
+    /// Forgets every held shortcut and returns their IDs.
+    pub fn release_all(&mut self) -> Vec<String> {
+        let mut ids: Vec<String> = self.held.drain().map(|(id, _)| id).collect();
+        ids.sort();
+        ids
+    }
+}
+
+/// The time between two `Activated` of one shortcut, on one clock.
+fn gap(last: Held, now: Held) -> Duration {
+    if last.timestamp > 0 && now.timestamp > last.timestamp {
+        Duration::from_millis(now.timestamp - last.timestamp)
+    } else {
+        now.at.saturating_duration_since(last.at)
     }
 }
 
@@ -572,11 +642,22 @@ mod tests {
             }
         }
 
+        /// A signal as GNOME sends it, stamped with the time of the key.
         fn signal(&mut self, ms: u64, trigger: Trigger, down: bool) {
+            self.stamped(ms, GNOME_CLOCK + ms, trigger, down);
+        }
+
+        /// A signal stamped with `timestamp`, taken at `ms`.
+        fn stamped(&mut self, ms: u64, timestamp: u64, trigger: Trigger, down: bool) {
             let id = format!("{trigger:?}");
-            let Some(event) = self.filter.filter(&id, down) else {
+            let now = self.start + Duration::from_millis(ms);
+            let Some(event) = self.filter.filter(&id, down, timestamp, now) else {
                 return;
             };
+            self.event(ms, trigger, event);
+        }
+
+        fn event(&mut self, ms: u64, trigger: Trigger, event: ShortcutEvent) {
             let now = self.start + Duration::from_millis(ms);
             if let Some(command) = self
                 .interpreter
@@ -584,6 +665,17 @@ mod tests {
             {
                 self.recording = command == Start;
                 self.commands.push((ms, command));
+            }
+        }
+
+        /// `ShortcutsChanged` at `ms`, as the session's stream hands it on.
+        fn changed(&mut self, ms: u64) {
+            for id in self.filter.release_all() {
+                let trigger = [Hybrid, PushToTalk, Toggle]
+                    .into_iter()
+                    .find(|t| format!("{t:?}") == id)
+                    .expect("a trigger's id");
+                self.event(ms, trigger, Released);
             }
         }
 
@@ -599,12 +691,15 @@ mod tests {
             self.signal(to, trigger, false);
         }
 
-        /// KDE: one Activated and one Deactivated.
+        /// KDE: one Activated and one Deactivated, both stamped 0.
         fn kde_hold(&mut self, from: u64, to: u64, trigger: Trigger) {
-            self.signal(from, trigger, true);
-            self.signal(to, trigger, false);
+            self.stamped(from, 0, trigger, true);
+            self.stamped(to, 0, trigger, false);
         }
     }
+
+    /// Where GNOME's clock stands when a test begins; its base is undefined.
+    const GNOME_CLOCK: u64 = 81_000_000;
 
     #[test]
     fn hybrid_hold_records_until_release_on_both_desktops() {
@@ -755,12 +850,99 @@ mod tests {
     #[test]
     fn the_repeat_filter_keeps_shortcuts_apart() {
         let mut filter = RepeatFilter::default();
-        assert_eq!(filter.filter("a", true), Some(Pressed));
-        assert_eq!(filter.filter("b", true), Some(Pressed));
-        assert_eq!(filter.filter("a", true), None);
-        assert_eq!(filter.filter("a", false), Some(Released));
-        assert_eq!(filter.filter("b", true), None);
-        assert_eq!(filter.filter("a", true), Some(Pressed));
+        let t = Instant::now();
+        assert_eq!(filter.filter("a", true, 10, t), Some(Pressed));
+        assert_eq!(filter.filter("b", true, 11, t), Some(Pressed));
+        assert_eq!(filter.filter("a", true, 12, t), None);
+        assert_eq!(filter.filter("a", false, 13, t), Some(Released));
+        assert_eq!(filter.filter("b", true, 14, t), None);
+        assert_eq!(filter.filter("a", true, 15, t), Some(Pressed));
+    }
+
+    #[test]
+    fn a_lost_release_costs_no_press_after_the_window() {
+        // GNOME: the release of the first press never comes.
+        let mut gnome = Desk::new();
+        gnome.signal(0, Toggle, true);
+        gnome.signal(5000, Toggle, true);
+        gnome.signal(5100, Toggle, false);
+        // KDE stamps 0, so the time the signals came counts.
+        let mut kde = Desk::new();
+        kde.stamped(0, 0, Toggle, true);
+        kde.stamped(5000, 0, Toggle, true);
+        kde.stamped(5100, 0, Toggle, false);
+        for desk in [gnome, kde] {
+            assert_eq!(desk.commands, [(0, Start), (5000, Stop)]);
+        }
+        // Within the window the second press still passes for a repeat.
+        let mut desk = Desk::new();
+        desk.signal(0, Toggle, true);
+        desk.signal(2900, Toggle, true);
+        assert_eq!(desk.commands, [(0, Start)]);
+    }
+
+    #[test]
+    fn gnome_repeats_at_the_slowest_settings_stay_one_press() {
+        // A repeat delay and interval of 2 s, the most GNOME Settings allow.
+        let mut desk = Desk::new();
+        for at in [0, 2000, 4000, 6000] {
+            desk.signal(at, Hybrid, true);
+        }
+        desk.signal(7000, Hybrid, false);
+        assert_eq!(desk.commands, [(0, Start), (7000, Stop)]);
+    }
+
+    #[test]
+    fn a_busy_main_loop_does_not_split_a_held_key() {
+        // The repeats are taken late, all at once, but GNOME stamped them
+        // 30 ms apart.
+        let mut desk = Desk::new();
+        desk.stamped(0, GNOME_CLOCK, PushToTalk, true);
+        desk.stamped(4000, GNOME_CLOCK + 500, PushToTalk, true);
+        desk.stamped(4000, GNOME_CLOCK + 530, PushToTalk, true);
+        desk.stamped(4100, GNOME_CLOCK + 4100, PushToTalk, false);
+        assert_eq!(desk.commands, [(0, Start), (4100, Stop)]);
+    }
+
+    #[test]
+    fn a_timestamp_that_does_not_grow_falls_back_to_arrival() {
+        // Backwards, as after a wrap: within the window by arrival.
+        let mut filter = RepeatFilter::default();
+        let t = Instant::now();
+        assert_eq!(filter.filter("a", true, 5000, t), Some(Pressed));
+        assert_eq!(
+            filter.filter("a", true, 10, t + Duration::from_millis(30)),
+            None
+        );
+        // A timestamp that stands still does not hold the key forever.
+        let mut filter = RepeatFilter::default();
+        assert_eq!(filter.filter("a", true, 7, t), Some(Pressed));
+        assert_eq!(
+            filter.filter("a", true, 7, t + Duration::from_secs(1)),
+            None
+        );
+        assert_eq!(
+            filter.filter("a", true, 7, t + Duration::from_secs(5)),
+            Some(Pressed)
+        );
+    }
+
+    #[test]
+    fn changed_keys_release_every_held_shortcut() {
+        // Push-to-talk held while the user rebinds: GNOME takes the key
+        // away and sends no Deactivated.
+        let mut desk = Desk::new();
+        desk.signal(0, PushToTalk, true);
+        desk.signal(500, PushToTalk, true);
+        desk.changed(800);
+        // The next press is a press again, at once.
+        desk.signal(1000, PushToTalk, true);
+        desk.signal(1500, PushToTalk, false);
+        assert_eq!(
+            desk.commands,
+            [(0, Start), (800, Stop), (1000, Start), (1500, Stop)]
+        );
+        assert!(desk.filter.release_all().is_empty());
     }
 
     #[test]
