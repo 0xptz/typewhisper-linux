@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the AppImage's AppRun (bash) before it starts TypeWhisper.
 
 # The plugins in the AppImage. The user's plugin folder and system plugins are
@@ -24,6 +25,7 @@ typewhisper_desktop_integration() {
     return 0
   fi
   # Quotes the path as one argument of an Exec key, as install-dev.sh does.
+  # shellcheck disable=SC1003  # a lone backslash, not an escaped quote
   local s=$APPIMAGE bs='\'
   s=${s//"$bs"/"$bs$bs"}
   s=${s//'"'/"$bs\""}
