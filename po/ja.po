@@ -1615,16 +1615,32 @@ msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, the Canc
 msgstr "Esc を使うには GNOME Shell 用の TypeWhisper 拡張機能が必要です。拡張機能がなくても、「キャンセル」のホットキーでキャンセルできます。"
 
 #: crates/typewhisper/src/pages/advanced.rs
+msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, assign a key to the Cancel hotkey in the desktop's keyboard settings to cancel."
+msgstr "Esc を使うには GNOME Shell 用の TypeWhisper 拡張機能が必要です。拡張機能がない場合は、デスクトップのキーボード設定で「キャンセル」のホットキーにキーを割り当てるとキャンセルできます。"
+
+#: crates/typewhisper/src/pages/advanced.rs
 msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings; the Cancel hotkey still cancels."
 msgstr "デスクトップが Esc でのキャンセルにキーを割り当てていません。キーボード設定で割り当ててください。「キャンセル」のホットキーでは引き続きキャンセルできます。"
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings."
+msgstr "デスクトップが Esc でのキャンセルにキーを割り当てていません。キーボード設定で割り当ててください。"
 
 #: crates/typewhisper/src/pages/advanced.rs
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr "デスクトップのキーボード設定で別のショートカットが Esc を使っています。そこで Esc を解除すると Esc でキャンセルできます。「キャンセル」のホットキーでは引き続きキャンセルできます。"
 
 #: crates/typewhisper/src/pages/advanced.rs
+msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it."
+msgstr "デスクトップのキーボード設定で別のショートカットが Esc を使っています。そこで Esc を解除すると Esc でキャンセルできます。"
+
+#: crates/typewhisper/src/pages/advanced.rs
 msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
 msgstr "別のアプリが Esc を使っています。そのアプリを閉じると Esc でキャンセルできます。「キャンセル」のホットキーでは引き続きキャンセルできます。"
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc."
+msgstr "別のアプリが Esc を使っています。そのアプリを閉じると Esc でキャンセルできます。"
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"

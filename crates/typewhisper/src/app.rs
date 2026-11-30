@@ -1129,7 +1129,7 @@ impl App {
             hotkeys.can_configure() && !self.configuring.get(),
         );
         drop(hotkeys);
-        // Advanced points to the Cancel hotkey only while it is bound.
+        // Advanced points to the Cancel hotkey only while it has a bound key.
         self.refresh_escape_note();
         self.refresh_hero();
     }
@@ -1228,6 +1228,7 @@ impl App {
             x11: hotkeys.records_keys(),
             gnome_shell: is_gnome_shell(),
             hotkeys_bound: hotkeys.is_open() && !hotkeys.is_paused(),
+            cancel_has_key: !hotkeys.keys(Hotkey::Cancel).is_empty(),
             unassigned: state.escape_unassigned,
             refused: state.escape_grab.refused(),
         };
