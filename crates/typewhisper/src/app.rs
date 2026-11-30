@@ -389,7 +389,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     let triggers = shortcuts::records_keys()
         .then(|| hotkeys::triggers_from_value(settings.value(settings::X11_HOTKEY_TRIGGERS)));
     let hotkeys = Hotkeys::new(
-        load_hotkeys(),
+        load_hotkeys(triggers.is_some()),
         settings.bool(settings::DICTATION_HOTKEYS_PAUSED, false),
         triggers,
     );
@@ -1095,11 +1095,15 @@ impl App {
     /// Saves what the app remembers of the hotkeys, and whether they are
     /// paused.
     fn save_hotkeys(&self) {
-        let (stored, paused) = {
+        let (stored, paused, x11) = {
             let hotkeys = self.hotkeys.borrow();
-            (hotkeys.stored().to_json(), hotkeys.is_paused())
+            (
+                hotkeys.stored().to_json(),
+                hotkeys.is_paused(),
+                hotkeys.records_keys(),
+            )
         };
-        let written = hotkeys_path()
+        let written = hotkeys_path(x11)
             .and_then(|path| tw_platform::files::write_private(&path, stored.as_bytes()));
         if let Err(error) = written {
             eprintln!("typewhisper: the hotkeys could not be saved: {error}");
@@ -1132,8 +1136,10 @@ impl App {
 
     /// How Esc reaches the app while a dictation runs.
     fn escape_route(&self) -> EscapeRoute {
+        let x11 = self.hotkeys.borrow().records_keys();
         let state = self.state.borrow();
         EscapeRoute::new(EscapeMeans {
+            x11,
             gnome: is_gnome(),
             extension: state.bridge.as_ref().is_some_and(|b| b.takes_cancel_key()),
             kglobalaccel: state.kglobalaccel.is_some(),
@@ -1144,9 +1150,15 @@ impl App {
     /// Advanced says when the desktop gives the app no Esc.
     fn refresh_escape_note(&self) {
         let route = self.escape_route();
+        let x11 = self.hotkeys.borrow().records_keys();
         let state = self.state.borrow();
         let note = match route {
+            // Without the session bus no hotkey binds, which the hotkeys'
+            // notice says; X11 needs no extension.
+            EscapeRoute::None if x11 => EscapeNote::None,
             EscapeRoute::None => EscapeNote::NeedsExtension,
+            // The X11 grab of Esc failed: another app holds it.
+            EscapeRoute::Portal if state.escape_unassigned && x11 => EscapeNote::TakenByApp,
             EscapeRoute::Portal if state.escape_unassigned => EscapeNote::NoKey,
             EscapeRoute::KGlobalAccel if state.escape_grab.refused() => EscapeNote::Taken,
             _ => EscapeNote::None,
@@ -2763,20 +2775,22 @@ fn read_api_key(app: &Rc<App>, engine: &str) {
     ));
 }
 
-/// Where the app remembers the hotkeys, in its state folder.
-fn hotkeys_path() -> std::io::Result<std::path::PathBuf> {
-    Ok(tw_platform::state_dir()?.join("hotkeys.json"))
+/// Where the app remembers the hotkeys of an X11 session (`x11`) or of the
+/// portal, in its state folder.
+fn hotkeys_path(x11: bool) -> std::io::Result<std::path::PathBuf> {
+    Ok(tw_platform::state_dir()?.join(hotkeys::stored_file(x11)))
 }
 
-/// What the app remembers of the hotkeys. The first version only left a
-/// flag that its one shortcut was bound.
-fn load_hotkeys() -> Stored {
+/// What the app remembers of the hotkeys of an X11 session (`x11`) or of
+/// the portal. The first version, portal only, left just a flag that its
+/// one shortcut was bound.
+fn load_hotkeys(x11: bool) -> Stored {
     let Ok(dir) = tw_platform::state_dir() else {
         return Stored::default();
     };
-    match std::fs::read_to_string(dir.join("hotkeys.json")) {
+    match std::fs::read_to_string(dir.join(hotkeys::stored_file(x11))) {
         Ok(text) => Stored::from_json(&text),
-        Err(_) if dir.join("shortcut-bound").exists() => Stored::from_first_version(),
+        Err(_) if !x11 && dir.join("shortcut-bound").exists() => Stored::from_first_version(),
         Err(_) => Stored::default(),
     }
 }

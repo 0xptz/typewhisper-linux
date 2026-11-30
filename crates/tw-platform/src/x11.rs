@@ -492,6 +492,13 @@ fn atom_pairs(values: &[u32]) -> Vec<(Atom, Atom)> {
         .collect()
 }
 
+/// Server time `time` is `since` or later. The 32-bit millisecond times
+/// wrap after about 49.7 days, so, as ICCCM clients do, the later of two
+/// times is the one less than half the range ahead.
+fn not_before(time: u32, since: u32) -> bool {
+    time.wrapping_sub(since) < 1 << 31
+}
+
 /// What the app offers on the clipboard while it owns it.
 #[derive(Default)]
 struct Offer {
@@ -578,7 +585,7 @@ impl Server {
                 Event::SelectionClear(clear) if clear.selection == self.atoms.clipboard => {
                     let mut offer = lock(&self.offer);
                     // A clear from before the app took the clipboard again is old news.
-                    if clear.time == CURRENT_TIME || clear.time >= offer.since {
+                    if clear.time == CURRENT_TIME || not_before(clear.time, offer.since) {
                         offer.items.clear();
                         offer.since = 0;
                     }
@@ -754,7 +761,7 @@ impl Server {
             let offer = lock(&self.offer);
             if request.selection != self.atoms.clipboard
                 || offer.since == 0
-                || (request.time != CURRENT_TIME && request.time < offer.since)
+                || (request.time != CURRENT_TIME && !not_before(request.time, offer.since))
             {
                 return Ok(false);
             }
@@ -2320,6 +2327,16 @@ mod tests {
             offset: 0,
             until: Instant::now(),
         }
+    }
+
+    #[test]
+    fn server_times_compare_across_the_wrap() {
+        assert!(not_before(10, 10));
+        assert!(not_before(11, 10));
+        assert!(!not_before(9, 10));
+        // Taken just before the wrap, cleared just after it.
+        assert!(not_before(5, u32::MAX - 5));
+        assert!(!not_before(u32::MAX - 5, 5));
     }
 
     #[test]

@@ -247,7 +247,10 @@ pub fn escape_binding() -> NewBinding {
 /// What the app remembers of the hotkeys between starts, in its state
 /// folder. On the portal the keys themselves stay with the desktop; in an
 /// X11 session the keys the user recorded are settings, see [`Triggers`],
-/// and `keys` holds what was grabbed.
+/// and `keys` holds what was grabbed. The two keep separate files, see
+/// [`stored_file`]: a list the user cut down in the desktop's dialog must
+/// not limit what an X11 session grabs, and an X11 session, which binds
+/// every action, must not make the portal show its dialog unasked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stored {
     /// The actions of the last session that bound, in order.
@@ -257,6 +260,16 @@ pub struct Stored {
     /// What the desktop showed last for each action's keys, by ID, so the
     /// keys show while the hotkeys are paused.
     pub keys: BTreeMap<String, String>,
+}
+
+/// The file in the state folder that keeps [`Stored`] for an X11 session
+/// (`x11`) or for the portal.
+pub fn stored_file(x11: bool) -> &'static str {
+    if x11 {
+        "hotkeys-x11.json"
+    } else {
+        "hotkeys.json"
+    }
 }
 
 impl Stored {
@@ -541,7 +554,7 @@ impl Hotkeys {
             return false;
         }
         if self.paused {
-            !self.stored.bound.is_empty()
+            self.records_keys() || !self.stored.bound.is_empty()
         } else {
             self.open && !recording
         }
@@ -552,13 +565,16 @@ impl Hotkeys {
     /// once the dialog offered them, the last list that bound counts, so a
     /// closed dialog does not come back at every start. Nothing ever bound
     /// waits for "Set Up" on the portal, whose dialog must not appear
-    /// unasked; an X11 session shows none and binds every action at once.
+    /// unasked; an X11 session shows none and always binds every action.
     pub fn startup_list(&self) -> Option<Vec<Action>> {
         if self.paused {
             return None;
         }
+        if self.records_keys() {
+            return Some(Action::ALL.to_vec());
+        }
         if self.stored.bound.is_empty() {
-            return self.records_keys().then(|| Action::ALL.to_vec());
+            return None;
         }
         let offered_all = Action::ALL.iter().all(|a| self.stored.offered.contains(a));
         Some(if offered_all {
@@ -574,9 +590,13 @@ impl Hotkeys {
     }
 
     /// The list that resuming binds: the one that was paused, without a
-    /// dialog.
+    /// dialog. An X11 session binds every action, whatever list was stored.
     pub fn resume_list(&self) -> Vec<Action> {
-        self.stored.bound.clone()
+        if self.records_keys() {
+            Action::ALL.to_vec()
+        } else {
+            self.stored.bound.clone()
+        }
     }
 
     /// A bind of `list` starts; the old session, if any, is closed first.
@@ -1048,15 +1068,19 @@ pub enum EscapeRoute {
     KGlobalAccel,
     /// A second portal session binds only Esc. GNOME stores exactly the list
     /// a session binds, so this would make it forget the other hotkeys, and
-    /// KDE Plasma 6.0.5 to 6.7.3 deletes them.
+    /// KDE Plasma 6.0.5 to 6.7.3 deletes them. In an X11 session the second
+    /// session is the app's own grab of Esc, which also hears Esc while a
+    /// held hotkey's grab takes every key.
     Portal,
-    /// GNOME without the extension, or no portal.
+    /// GNOME's Wayland session without the extension, or no portal.
     None,
 }
 
 /// What the desktop offers for taking Esc.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EscapeMeans {
+    /// An X11 session, where the app grabs the keys itself.
+    pub x11: bool,
     pub gnome: bool,
     /// The GNOME Shell extension runs and can take Esc.
     pub extension: bool,
@@ -1068,9 +1092,18 @@ pub struct EscapeMeans {
 
 impl EscapeRoute {
     /// The first that works of the extension, KGlobalAccel and a portal
-    /// session. GNOME takes Esc only through the extension.
+    /// session. GNOME takes Esc only through the extension. An X11 session,
+    /// GNOME on Xorg and Plasma on X11 included, always grabs Esc itself:
+    /// while a held push-to-talk key's grab is active, X sends every key to
+    /// the app, so neither the extension nor KGlobalAccel would hear Esc.
     pub fn new(means: EscapeMeans) -> Self {
-        if means.extension {
+        if means.x11 {
+            if means.portal {
+                EscapeRoute::Portal
+            } else {
+                EscapeRoute::None
+            }
+        } else if means.extension {
             EscapeRoute::Extension
         } else if means.gnome {
             EscapeRoute::None
@@ -1531,6 +1564,28 @@ mod tests {
     }
 
     #[test]
+    fn x11_binds_every_action_whatever_list_was_stored() {
+        // A list cut down in a portal dialog never limits an X11 session.
+        let stored = Stored {
+            bound: vec![Action::Hybrid],
+            offered: Action::ALL.to_vec(),
+            keys: BTreeMap::new(),
+        };
+        let hotkeys = x11(stored.clone(), false);
+        assert_eq!(hotkeys.startup_list(), Some(Action::ALL.to_vec()));
+        assert_eq!(hotkeys.resume_list(), Action::ALL.to_vec());
+        // The portal keeps its cut-down list.
+        let portal = Hotkeys::new(stored, false, None);
+        assert_eq!(portal.startup_list(), Some(vec![Action::Hybrid]));
+        assert_eq!(portal.resume_list(), [Action::Hybrid]);
+        // Paused with nothing stored for X11, resuming still binds.
+        assert!(x11(Stored::default(), true).can_pause(false));
+        assert!(!Hotkeys::new(Stored::default(), true, None).can_pause(false));
+        // Each keeps its own file.
+        assert_ne!(stored_file(true), stored_file(false));
+    }
+
+    #[test]
     fn x11_names_a_taken_key_and_tries_again() {
         let mut hotkeys = x11(Stored::default(), false);
         hotkeys.begin_bind(&Action::ALL);
@@ -1790,6 +1845,7 @@ mod tests {
     fn escape_goes_through_the_extension_then_kglobalaccel_then_a_portal_session() {
         let route = |gnome, extension, kglobalaccel, portal| {
             EscapeRoute::new(EscapeMeans {
+                x11: false,
                 gnome,
                 extension,
                 kglobalaccel,
@@ -1808,6 +1864,20 @@ mod tests {
         assert_eq!(route(false, false, false, false), EscapeRoute::None);
         // The extension wins elsewhere too.
         assert_eq!(route(false, true, true, true), EscapeRoute::Extension);
+        // X11 sessions grab Esc themselves, also on GNOME and KDE Plasma.
+        let x11 = |gnome, extension, kglobalaccel, portal| {
+            EscapeRoute::new(EscapeMeans {
+                x11: true,
+                gnome,
+                extension,
+                kglobalaccel,
+                portal,
+            })
+        };
+        assert_eq!(x11(true, false, false, true), EscapeRoute::Portal);
+        assert_eq!(x11(true, true, false, true), EscapeRoute::Portal);
+        assert_eq!(x11(false, false, true, true), EscapeRoute::Portal);
+        assert_eq!(x11(false, false, false, false), EscapeRoute::None);
     }
 
     #[test]
