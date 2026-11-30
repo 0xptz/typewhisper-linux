@@ -8,7 +8,7 @@ Confidence: **high** = the mechanism is plain in the code; **medium** = the mech
 
 ## Done so far
 
-Fourteen entries are implemented, each as one commit on a branch of its own from upstream `main` (`f49764d`), with the pull request title as the commit subject. The descriptions are in `/home/free/typewhisper-linux-pr-notes/fixes/<name>.md` and pass `tools/ci/check_pr_description.py`, except where a screenshot is still missing. None is pushed or opened.
+Fourteen entries are implemented, each as one commit on a branch of its own from upstream `main` (`f49764d` then, rebased on `7c52d44` since), with the pull request title as the commit subject. The descriptions are in `/home/free/typewhisper-linux-pr-notes/fixes/<name>.md` and pass `tools/ci/check_pr_description.py`, except where a screenshot is still missing. None is pushed or opened.
 
 Checked for each Rust branch on x86_64, with the workspace crates rebuilt: `cargo fmt`, `cargo clippy -p tw-platform -p typewhisper -p tw-plugin-host --all-targets --locked -- -D warnings`, `cargo test` for the same three crates, and `tools/i18n/update-translations.py --check`. Not built: the plugin crates and the Flatpak. None was run as an app.
 
@@ -29,7 +29,35 @@ Checked for each Rust branch on x86_64, with the workspace crates rebuilt: `carg
 | 6.6 | `fix/reap-plugin` | (bug) Reap the plugin when its watchdog thread cannot be started | +10 −1 | not covered on `fix-existing-bugs` (asked 2026-11-30); expect a conflict in `tw-plugin-host` |
 | 10.2 | `fix/release-pipefail` | (chore) Stop a plugin release at once when the tag does not match the manifest | +4 | the workflow was not run |
 
-Not implemented on purpose: 6.1 (partial model files), which needs the Whisper and Parakeet plugins to be built and there was no disk for that; 8.2 (refuse Restart during an install), which adds a toast text and needs a screenshot; and everything listed below under a reproduction or a question first.
+### Second batch
+
+Nineteen more, done the same way on 2026-11-30 from upstream `main` at `7c52d44` (#53). Checked like the first batch; the three cloud plugin fixes with clippy and tests for `tw-openai-transcription`, `tw-openai-compatible`, `tw-plugin-groq` and `tw-plugin-openai-compatible`, and `fix/partial-downloads` with clippy and tests for `tw-plugin-whisper-cpp` (with `WHISPER_DONT_GENERATE_BINDINGS=1`, `GGML_NATIVE=OFF`) and `tw-plugin-parakeet`. The diffs were written by helpers that could not compile and were then formatted, linted and tested here; only some were read line by line afterwards.
+
+| Entry | Branch | Title | Lines | Open |
+| --- | --- | --- | --- | --- |
+| 2.3 | `fix/a11y-own-pid` | (bug) Recognize TypeWhisper's own windows on the accessibility bus inside Flatpak | +15 −4 |  |
+| 3.3 | `fix/preroll-start-time` | (bug) Give a microphone kept open time to start before the watchdog calls it stalled | +35 −5 | measure with a real Bluetooth headset |
+| 5.2 | `fix/short-press` | (bug) Judge a recording that is too short by the time the key was held | +32 −4 | a tap under 250 ms with pre-roll on now gives "No speech detected" |
+| 4.3 | `fix/sound-stream-ended` | (bug) End a sound's thread when its stream fails while it is written | +5 −1 | will conflict with `b82b46b` of the other session in `sound.rs` |
+| 4.4 | `fix/resume-at-quit` | (bug) Resume paused players at quit when a resume is already under way | +90 −40 | the largest of the batch (+90 −40 in `media.rs`); read it before filing |
+| 4.6 | `fix/journal-no-cwd` | (bug) Keep the ducking journal out of the working directory when there is no state folder | +19 −10 | `Ducker::start` takes an optional path now |
+| 6.1 | `fix/partial-downloads` | (bug) Remove partial model files when a download fails | +120 −7 | built and tested for both plugins; no download was interrupted by hand |
+| 7.2 | `fix/groq-detail` | (bug) Pass Groq's own error message to the app as the error detail | +40 −16 | the detail also comes with 401, 413 and 429 |
+| 7.3 | `fix/no-text-error` | (bug) Report a 2xx answer without text from Groq as an error, not as No speech detected | +46 −9 |  |
+| 7.5 | `fix/retry-422` | (bug) Retry without verbose_json on a 422 as on a 400 | +6 −2 | rests on FastAPI's usual answer, no server tried |
+| 7.4 | `fix/delete-key` | (bug) Remove a deleted profile's API key also when the keyring was not open | +19 −4 | not tried against a keyring |
+| 9.5 | `fix/markup-escape` | (bug) Escape plugin names in group descriptions that read markup | +10 −2 |  |
+| 8.2 | `fix/restart-guard` | (bug) Refuse Restart while a plugin is downloaded, installed or removed | +77 | English dark-mode screenshot of the toast; the check fails without it |
+| 8.3 | `fix/stale-date` | (bug) Show the real date of the plugin list when a reload fails without a cached copy | +31 −1 |  |
+| 8.6 | `fix/version-suffix` | (chore) Do not panic at the start on an app version with a suffix | +28 −1 |  |
+| 8.4 | `fix/unpack-hashed-file` | (chore) Unpack the file that was hashed, not whatever is at its path | +22 −12 | on top of `fix/unpack-disk-error`, file after it |
+| 9.4 | `fix/percent-format` | (bug) Show the model download's percent in the language's format | +41 −33 | the model download rounds down now, as the plugin download does |
+| 10.3 | `fix/tools-readme` | (chore) Correct what tools/README.md and the GNOME VM script say about the dev tools | +20 −2 | will conflict with `1ac635e` of the other session |
+| 10.4 | `fix/licenses-args` | (bug) Reject unknown arguments in update-crate-licenses.sh | +8 −2 | the script was not run, only `bash -n` |
+
+The first fourteen branches were rebased on `7c52d44` afterwards, without conflicts; their catalogs still pass the check, and they were not built again, as #53 changed four lines of `main.rs` and no other program code.
+
+Left out for good reason: 1.1, 1.2 and 1.3 are done by the other session (`769a13d`, `c25131e`), as is 6.5 (`fe8c340`). 4.1, 4.2, 7.6, 8.5, 9.3 and 10.5 need the maintainer's word first. 4.5, 6.4 and 10.6 rest on assumptions that were not checked. 6.3 lies in the other session's rework of the plugin host. 3.4 is disputed between two readings. 2.1, 2.4 and 2.6 are in files the other session was working on.
 
 ## Who works where
 
@@ -39,6 +67,7 @@ Agreed on 2026-11-30 with the session that works in `/home/free/typewhisper-linu
 - **This work:** `audio.rs`, `accessibility.rs`, `catalog/download.rs`, `cloud.rs`, `server_profiles.rs`, `tools/ci`, `.github/workflows`, the German wording in `po/de.po`, and the fix branches listed above.
 - Neither starts anything in the other's files without asking first. `po/` is regenerated for each branch, never merged by hand.
 - That session does not work on `resume_list` and `can_pause` (2.2) or on the portal restart (2.1), and has not touched `copy_last_transcription`, `paste_last_transcription`, `stop_recording` or `report_levels` on purpose; the same files change on both sides, so conflicts are expected when the work meets.
+- Entries 1.1, 1.2 and 1.3 (`insert.rs` and `terminals.rs`) were handed to that session on 2026-11-30 and are its to fix. It has also bounded Parakeet's thread count already (`fe8c340`, entry 6.5), added path checks to `tw-platform/src/sound.rs` (`b82b46b`), timing lines to `stop_recording` (`63dbd66`), changes to `tools/README.md` and the probes (`1ac635e`), and a `dbus-daemon` line to the Rust job of `ci.yml` (`011dbc7`), which stays with it. Branches here that touch those files are rebased on its work when the two meet.
 - Its commits after `c547289`, and the settings follow-up that exists here as `bb8301a` on `backup/pre-rebase-2026-11-30`, go into `pr/09` and `pr/10` only once it reports the series done.
 
 ## Order of pull requests

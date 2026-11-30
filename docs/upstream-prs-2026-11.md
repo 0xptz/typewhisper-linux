@@ -2,7 +2,7 @@
 
 This records how the work from the branches `x11compatiblity` and `fix-existing-bugs` was prepared for TypeWhisper/typewhisper-linux on 2026-11-30: the maintainer's rules and what the repository enforces, the stack of pull request branches, what was checked and what was not, what the user has to do by hand, and how to go on after each merge. The single fixes found beside the stack, with their state and the order of filing, are in [pr-candidates-2026-11.md](pr-candidates-2026-11.md).
 
-Remotes: `origin` is TypeWhisper/typewhisper-linux, `0xptz` is the user's fork. Upstream `main` was `f49764d` (#52) throughout.
+Remotes: `origin` is TypeWhisper/typewhisper-linux, `0xptz` is the user's fork. Upstream `main` was `f49764d` (#52) when the stack was built and moved to `7c52d44` (#53, `.deb` and `.rpm` packages) the same evening; the stack and all fix branches were rebased on it, and the table below has the commits after that.
 
 ## The maintainer's rules and what enforces them
 
@@ -35,17 +35,17 @@ Eleven branches, each one commit on top of the one before, the first on `origin/
 
 | # | Branch | Commit | Title | Files, lines | Description check without media |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `pr/01-dbus-proxy` | `637f789` | (bug) Connect to D-Bus through xdg-dbus-proxy older than 0.1.6 | 9, +453 −9 | passes |
-| 2 | `pr/02-x11-paste-hotkeys` | `62b6490` | (feature) Paste and take hotkeys in X11 sessions | 10, +1468 −18 | passes |
-| 3 | `pr/03-x11-keymap` | `2ad6762` | (bug) Follow keymap changes and the real lock modifiers in X11 hotkey grabs | 2, +912 −187 | passes |
-| 4 | `pr/04-x11-clipboard` | `0d52119` | (feature) Keep large clipboard content on X11 and hand it to the clipboard manager on quit | 8, +1962 −203 | needs screenshots or the tick (`app.rs`) |
-| 5 | `pr/05-signals` | `01ff992` | (bug) Quit cleanly on SIGTERM, SIGINT and SIGHUP | 8, +110 | passes |
-| 6 | `pr/06-x11-record-hotkeys` | `9c55249` | (feature) Record hotkeys in X11 sessions | 19, +4023 −279 | needs screenshots (Hotkeys page, recorder, Advanced) |
-| 7 | `pr/07-appimage` | `11ad1b8` | (chore) Build an AppImage with all four plugins | 6, +302 −2 | passes |
-| 8 | `pr/08-autostart` | `1674626` | (bug) Keep Launch at Login on the running AppImage | 9, +1063 −69 | needs screenshots or the tick (`app/general.rs`) |
-| 9 | `pr/09-broken-files` | `0711e43` | (bug) Keep every broken ducking journal and log a broken hotkeys file | 6, +242 −56 | needs screenshots or the tick (`app.rs`) |
-| 10 | `pr/10-settings` | `3825ead` | (bug) Never write over a settings file the app could not read | 12, +880 −82 | needs screenshots (the notice toast in `window.rs`) |
-| 11 | `pr/11-docs` | `f5760e8` | (chore) Record how the X11 and AppImage work was decided | 2, +567 −1 | passes |
+| 1 | `pr/01-dbus-proxy` | `b4f3873` | (bug) Connect to D-Bus through xdg-dbus-proxy older than 0.1.6 | 9, +453 −9 | passes |
+| 2 | `pr/02-x11-paste-hotkeys` | `5d2e586` | (feature) Paste and take hotkeys in X11 sessions | 10, +1468 −18 | passes |
+| 3 | `pr/03-x11-keymap` | `0515cab` | (bug) Follow keymap changes and the real lock modifiers in X11 hotkey grabs | 2, +912 −187 | passes |
+| 4 | `pr/04-x11-clipboard` | `cff0e7a` | (feature) Keep large clipboard content on X11 and hand it to the clipboard manager on quit | 8, +1962 −203 | needs screenshots or the tick (`app.rs`) |
+| 5 | `pr/05-signals` | `8668a07` | (bug) Quit cleanly on SIGTERM, SIGINT and SIGHUP | 8, +110 | passes |
+| 6 | `pr/06-x11-record-hotkeys` | `ad084fd` | (feature) Record hotkeys in X11 sessions | 19, +4023 −279 | needs screenshots (Hotkeys page, recorder, Advanced) |
+| 7 | `pr/07-appimage` | `d0fe07f` | (chore) Build an AppImage with all four plugins | 6, +302 −2 | passes |
+| 8 | `pr/08-autostart` | `a1460da` | (bug) Keep Launch at Login on the running AppImage | 9, +1063 −69 | needs screenshots or the tick (`app/general.rs`) |
+| 9 | `pr/09-broken-files` | `e940300` | (bug) Keep every broken ducking journal and log a broken hotkeys file | 6, +242 −56 | needs screenshots or the tick (`app.rs`) |
+| 10 | `pr/10-settings` | `fdddb67` | (bug) Never write over a settings file the app could not read | 12, +880 −82 | needs screenshots (the notice toast in `window.rs`) |
+| 11 | `pr/11-docs` | `6316c5e` | (chore) Record how the X11 and AppImage work was decided | 2, +567 −1 | passes |
 
 Which commits of the old branches went where:
 
@@ -116,9 +116,19 @@ Not checked here, so CI is the first to see it:
 
 A workflow of a first-time contributor may also wait for the maintainer's approval before it runs.
 
+## Moved to upstream #53
+
+`tools/restack.sh` rebased the eleven branches on `7c52d44`, one after the other, with the generated files regenerated and every check of the list above run again for each; `tools/repair.sh` does the same from a given branch on. One conflict, in the README's layout table (`pr/06`), solved by hand. Three checks were ended from outside while they ran (a `flatpak kill` of the app's ID) and left `pr/07` without its regenerated files; they were repeated, and the script now amends nothing unless the tests finished. The old tips are kept as `old/<branch>`. The fork's `dbus-proxy-before-0.1.6` was updated to the rebased `pr/01`.
+
+## The other session's series
+
+`fix-existing-bugs` was reported done on 2026-11-30 at `c25131e`: 29 commits after `c547289` (4630 lines in 42 files), among them the settings follow-up (`6f88352`), entries 1.1 to 1.3 and 6.5 of the candidates, tray and shell bridge hardening, portal paste, plugin processes, realtime, the KWin script, portal hotkeys and Esc, sounds, test tools, a timing line and faster X11 pastes.
+
+It is not in the stack yet. The branch is based on upstream `5742a8d` (#47), and upstream gained #48 to #53 since. A replay on `pr/10-settings` went through eight commits, met a doc conflict in `tw-plugin-host` and stopped at `6f8ea79` ("Skip plugins that cannot run here, and say why"), which conflicts in four files and looks like what upstream's `Incompatible` listing now does. That session was asked to rebase its 29 commits itself, in a worktree of its own (`/home/free/typewhisper-linux-takeover`, branch `takeover/fix-existing-bugs`, from `pr/10-settings`), to drop what upstream has, and to report. The pull request branches for it are cut after that; the planned groups are in the message and follow its topics.
+
 ## State of pull request 1
 
-- Pushed to the fork as `dbus-proxy-before-0.1.6` at `637f789`; `main` had not moved.
+- Pushed to the fork as `dbus-proxy-before-0.1.6`, now at `b4f3873`; rebased on `7c52d44`.
 - Title: `(bug) Connect to D-Bus through xdg-dbus-proxy older than 0.1.6`.
 - Description: `/home/free/typewhisper-linux-pr-notes/01-dbus-proxy.md`; it passes `check_pr_description.py`. "No visible UI change" is ticked; "Ran the app on GNOME and/or KDE Plasma" is left open, with the sentence that it was found on Linux Mint 22.3 Cinnamon with xdg-dbus-proxy 0.1.5 and not run on GNOME or KDE.
 - A link that opens the pull request with title and description filled in: `/home/free/typewhisper-linux-pr-notes/01-open-pr-url.txt`.
