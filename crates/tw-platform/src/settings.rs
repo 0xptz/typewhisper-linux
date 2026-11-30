@@ -2,10 +2,23 @@
 //!
 //! Keys use the names of the macOS app's settings, so a later sync can map them
 //! one to one. Keys this version does not know are kept when the file is written.
+//!
+//! A missing or empty file means the defaults. A file that is not a JSON
+//! object, such as one a hand edit left with a stray comma, is moved aside as
+//! `settings.json.broken-<yyyymmddThhmmssZ>` and the app starts on the
+//! defaults; behind a link, the target is copied there and emptied, so the
+//! link stays. A file that cannot be read, for want of permission or through a
+//! disk error, is never replaced: the app runs on the defaults and refuses to
+//! save until the file can be read again. [`Settings::problem`] tells which
+//! happened, so the app can say so.
 
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
+
+use crate::i18n::tr_with;
 
 /// Restore the clipboard after inserting text. Off by default, as on macOS.
 pub const PRESERVE_CLIPBOARD: &str = "preserveClipboard";
@@ -152,26 +165,160 @@ pub const HOST_PLUGIN_SETTINGS: &[&str] = &[
     "knownTranscriptionModelIds",
 ];
 
+/// Why the settings on disk are not in use.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadProblem {
+    /// The file was no JSON object. It was moved to `aside`, and the defaults
+    /// apply and are saved. Behind a link, the target was copied to `aside`
+    /// and emptied, so the link stays.
+    SetAside { aside: PathBuf, reason: String },
+    /// The file could not be read, or was broken and could not be moved
+    /// aside. It stays as it is, and settings are not saved until it can be
+    /// read.
+    Unreadable { reason: String },
+}
+
 pub struct Settings {
-    path: PathBuf,
+    /// `None` when there is no folder for the file.
+    path: Option<PathBuf>,
     values: Map<String, Value>,
+    /// Why saving would replace a file that was not read.
+    blocked: Option<String>,
+    /// The keys changed while saving was blocked, to lay over the file once
+    /// it can be read, each with the value it had before its first change.
+    /// A key that goes back to that value, as when a caller undoes a change
+    /// that could not be saved, leaves the list: its value is only the
+    /// stand-in for the one in the file.
+    touched: BTreeMap<String, Option<Value>>,
+    /// The keys whose value in the file, read only after the start, differs
+    /// from the stand-in the app started with. A list or map the app holds
+    /// for such a key was built on the stand-in, so
+    /// [`set_built`](Self::set_built) refuses to write it.
+    stale: BTreeSet<String>,
+    problem: Option<LoadProblem>,
+    /// Whether a broken file set aside at an earlier start still lies next
+    /// to this one: a key the file lacks may then hold its value there.
+    aside_earlier: bool,
+}
+
+/// What reading the file found.
+enum Found {
+    Values(Map<String, Value>),
+    Broken(String),
+    Unreadable(io::Error),
+}
+
+fn read(path: &Path) -> Found {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Found::Values(Map::new()),
+        Err(error) => return Found::Unreadable(error),
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Found::Values(Map::new());
+    }
+    // serde_json reports bytes that are not UTF-8 as a syntax error.
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(Value::Object(values)) => Found::Values(values),
+        Ok(_) => Found::Broken("the file holds no JSON object".to_owned()),
+        Err(error) => Found::Broken(error.to_string()),
+    }
 }
 
 impl Settings {
-    /// Reads the settings file. A missing or unreadable file gives the defaults.
+    /// Reads the settings file, and moves a broken one aside, see the module
+    /// documentation. Only the app's one running instance may call this.
     pub fn load() -> Self {
-        let path = crate::config_dir()
-            .map(|dir| dir.join("settings.json"))
-            .unwrap_or_else(|_| PathBuf::from("settings.json"));
-        Self::load_from(path)
+        match crate::config_dir() {
+            Ok(dir) => Self::load_from(dir.join("settings.json")),
+            Err(error) => Self::without_file(error),
+        }
+    }
+
+    /// Reads the settings file and changes nothing on disk, for a look at a
+    /// setting before the app knows whether another instance runs. Any
+    /// problem leaves the defaults, and saving is refused.
+    pub fn peek() -> Self {
+        match crate::config_dir() {
+            Ok(dir) => Self::peek_from(dir.join("settings.json")),
+            Err(error) => Self::without_file(error),
+        }
     }
 
     pub fn load_from(path: PathBuf) -> Self {
-        let values = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Map<String, Value>>(&text).ok())
-            .unwrap_or_default();
-        Self { path, values }
+        let mut settings = Self::empty(Some(path.clone()));
+        match read(&path) {
+            Found::Values(values) => {
+                settings.values = values;
+                settings.aside_earlier = has_aside(&path);
+            }
+            Found::Broken(reason) => match set_aside_broken(&path) {
+                Ok(aside) => {
+                    eprintln!(
+                        "typewhisper: the settings file {} is broken ({reason}); it was set aside as {}, and the default settings apply",
+                        path.display(),
+                        aside.display()
+                    );
+                    settings.problem = Some(LoadProblem::SetAside { aside, reason });
+                }
+                Err(error) => {
+                    eprintln!(
+                        "typewhisper: the settings file {} is broken ({reason}) and could not be moved aside ({error}); settings are not saved",
+                        path.display()
+                    );
+                    settings.block(format!("{reason}; {error}"));
+                }
+            },
+            Found::Unreadable(error) => {
+                eprintln!(
+                    "typewhisper: the settings file {} could not be read ({error}); settings are not saved until it can be",
+                    path.display()
+                );
+                settings.block(error.to_string());
+            }
+        }
+        settings
+    }
+
+    pub fn peek_from(path: PathBuf) -> Self {
+        let mut settings = Self::empty(Some(path.clone()));
+        match read(&path) {
+            Found::Values(values) => settings.values = values,
+            Found::Broken(reason) => settings.block(reason),
+            Found::Unreadable(error) => settings.block(error.to_string()),
+        }
+        settings
+    }
+
+    fn without_file(error: io::Error) -> Self {
+        eprintln!("typewhisper: finding the settings folder: {error}; settings are not saved");
+        let mut settings = Self::empty(None);
+        settings.block(error.to_string());
+        settings
+    }
+
+    fn empty(path: Option<PathBuf>) -> Self {
+        Self {
+            path,
+            values: Map::new(),
+            blocked: None,
+            touched: BTreeMap::new(),
+            stale: BTreeSet::new(),
+            problem: None,
+            aside_earlier: false,
+        }
+    }
+
+    fn block(&mut self, reason: String) {
+        self.problem = Some(LoadProblem::Unreadable {
+            reason: reason.clone(),
+        });
+        self.blocked = Some(reason);
+    }
+
+    /// Why the settings on disk were not used at the start, if they were not.
+    pub fn problem(&self) -> Option<&LoadProblem> {
+        self.problem.as_ref()
     }
 
     pub fn bool(&self, key: &str, default: bool) -> bool {
@@ -249,17 +396,11 @@ impl Settings {
         value: Value,
     ) -> std::io::Result<()> {
         let key = plugin_key(plugin_id, name);
-        let previous = if value.is_null() {
-            self.values.remove(&key)
-        } else {
-            self.values.insert(key.clone(), value)
-        };
+        let previous = self.values.get(&key).cloned();
+        self.put(&key, value);
         let saved = self.save();
         if saved.is_err() {
-            match previous {
-                Some(previous) => self.values.insert(key, previous),
-                None => self.values.remove(&key),
-            };
+            self.put(&key, previous.unwrap_or(Value::Null));
         }
         saved
     }
@@ -287,33 +428,34 @@ impl Settings {
             return Ok(());
         }
         for (key, _) in &removed {
-            self.values.remove(key);
+            self.put(key, Value::Null);
         }
         let saved = self.save();
         if saved.is_err() {
-            self.values.extend(removed);
+            for (key, value) in removed {
+                self.put(&key, value);
+            }
         }
         saved
     }
 
     /// Changes one value and writes the file right away.
     pub fn set_bool(&mut self, key: &str, value: bool) -> std::io::Result<()> {
-        self.values.insert(key.to_owned(), Value::Bool(value));
+        self.put(key, Value::Bool(value));
         self.save()
     }
 
     /// Changes several values and writes the file once, so they change together.
     pub fn set_bools(&mut self, values: &[(&str, bool)]) -> std::io::Result<()> {
         for (key, value) in values {
-            self.values.insert((*key).to_owned(), Value::Bool(*value));
+            self.put(key, Value::Bool(*value));
         }
         self.save()
     }
 
     /// Changes one text and writes the file right away.
     pub fn set_string(&mut self, key: &str, value: &str) -> std::io::Result<()> {
-        self.values
-            .insert(key.to_owned(), Value::String(value.to_owned()));
+        self.put(key, Value::String(value.to_owned()));
         self.save()
     }
 
@@ -322,12 +464,12 @@ impl Settings {
     pub fn set_number(&mut self, key: &str, value: f64) -> std::io::Result<()> {
         let number = serde_json::Number::from_f64(value)
             .ok_or_else(|| std::io::Error::other("not a finite number"))?;
-        self.values.insert(key.to_owned(), Value::Number(number));
+        self.put(key, Value::Number(number));
         self.save()
     }
 
     pub fn set_integer(&mut self, key: &str, value: i64) -> std::io::Result<()> {
-        self.values.insert(key.to_owned(), Value::from(value));
+        self.put(key, Value::from(value));
         self.save()
     }
 
@@ -335,11 +477,7 @@ impl Settings {
     /// together. `Null` removes a value.
     pub fn set_values(&mut self, values: Vec<(&str, Value)>) -> std::io::Result<()> {
         for (key, value) in values {
-            if value.is_null() {
-                self.values.remove(key);
-            } else {
-                self.values.insert(key.to_owned(), value);
-            }
+            self.put(key, value);
         }
         self.save()
     }
@@ -347,16 +485,175 @@ impl Settings {
     /// Changes a list of strings and writes the file right away.
     pub fn set_strings(&mut self, key: &str, values: &[String]) -> std::io::Result<()> {
         let list = values.iter().cloned().map(Value::String).collect();
-        self.values.insert(key.to_owned(), Value::Array(list));
+        self.put(key, Value::Array(list));
         self.save()
     }
 
-    /// Writes to a temporary file first, so a crash cannot leave half a file.
-    /// Only the user can read it, as it names the user's servers.
-    fn save(&self) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(&self.values)?;
-        crate::files::write_private(&self.path, text.as_bytes())
+    /// Changes values that the caller built from what it read, such as a
+    /// list or a map, and writes the file once. Such a value replaces the
+    /// file's whole list or map, so it is never built on a stand-in: while
+    /// the file could not be read, and after it was read again for a key
+    /// whose value in the file differs from the one the app started with,
+    /// nothing changes in memory and an error tells why. Changes kept
+    /// meanwhile are still laid over the file once it can be read.
+    pub fn set_built(&mut self, values: Vec<(&str, Value)>) -> io::Result<()> {
+        if self.blocked.is_some() {
+            self.unblock()?;
+        }
+        if let Some(path) = &self.path
+            && values.iter().any(|(key, _)| self.stale.contains(*key))
+        {
+            let refusal = io::Error::other(tr_with(
+                "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting.",
+                &[("file", &path.display().to_string())],
+            ));
+            // The refusal tells more than an error from writing the changes
+            // kept meanwhile, which only goes to the log.
+            if let Err(error) = self.save() {
+                eprintln!("typewhisper: saving the settings: {error}");
+            }
+            return Err(refusal);
+        }
+        for (key, value) in values {
+            self.put(key, value);
+        }
+        self.save()
     }
+
+    /// Puts back the value a key had before a change that could not be
+    /// saved, in memory only: `before` is what [`value`](Self::value) gave
+    /// before the change. The file still holds what it held, and while it
+    /// could not be read, the key no longer counts as changed, so the value
+    /// that stood in for the file's is not laid over it later.
+    pub fn undo(&mut self, key: &str, before: Option<Value>) {
+        self.put(key, before.unwrap_or(Value::Null));
+    }
+
+    /// Whether the value of `key` only stands in for one the app could not
+    /// read: the file was set aside, now or at an earlier start while the
+    /// set-aside file still lies next to it, or it cannot be read yet, and
+    /// the key was not set since. Such a value is a default, not the user's
+    /// choice, so nothing should be deleted on its account.
+    pub fn stands_in(&self, key: &str) -> bool {
+        let unknown = self.aside_earlier
+            || match self.problem {
+                Some(LoadProblem::SetAside { .. }) => true,
+                Some(LoadProblem::Unreadable { .. }) => self.blocked.is_some(),
+                None => false,
+            };
+        unknown && !self.values.contains_key(key)
+    }
+
+    /// Sets one value in memory; `Null` removes it.
+    fn put(&mut self, key: &str, value: Value) {
+        if self.blocked.is_some() {
+            let before = self.values.get(key).cloned();
+            let before = self.touched.entry(key.to_owned()).or_insert(before);
+            let back = match before {
+                Some(before) => *before == value,
+                None => value.is_null(),
+            };
+            if back {
+                self.touched.remove(key);
+            }
+        }
+        if value.is_null() {
+            self.values.remove(key);
+        } else {
+            self.values.insert(key.to_owned(), value);
+        }
+    }
+
+    /// Writes to a temporary file first, so a crash cannot leave half a file.
+    /// Only the user can read it, as it names the user's servers. A link is
+    /// written through, so that it stays.
+    ///
+    /// While the file on disk could not be read, it is read again first: once
+    /// it can be, the values changed meanwhile are laid over it and saving
+    /// goes on; until then, the file is left as it is and an error tells why.
+    fn save(&mut self) -> io::Result<()> {
+        if self.blocked.is_some() {
+            self.unblock()?;
+        }
+        let Some(path) = &self.path else {
+            return Err(no_folder(""));
+        };
+        let text = serde_json::to_string_pretty(&self.values)?;
+        crate::files::write_private(&crate::files::link_target(path), text.as_bytes())
+    }
+
+    /// Reads the file that could not be read before. Once it can be, the
+    /// values changed meanwhile are laid over it in memory, and keys whose
+    /// value in the file differs from the stand-in become stale; until then,
+    /// an error tells why.
+    fn unblock(&mut self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Err(no_folder(self.blocked.as_deref().unwrap_or_default()));
+        };
+        let mut on_disk = match read(path) {
+            Found::Values(on_disk) => on_disk,
+            Found::Broken(reason) => return Err(refused(path, &reason)),
+            Found::Unreadable(error) => return Err(refused(path, &error.to_string())),
+        };
+        for (key, value) in &on_disk {
+            if !self.touched.contains_key(key) && self.values.get(key) != Some(value) {
+                self.stale.insert(key.clone());
+            }
+        }
+        for key in std::mem::take(&mut self.touched).into_keys() {
+            match self.values.remove(&key) {
+                Some(value) => on_disk.insert(key, value),
+                None => on_disk.remove(&key),
+            };
+        }
+        self.values = on_disk;
+        self.blocked = None;
+        Ok(())
+    }
+}
+
+fn no_folder(error: &str) -> io::Error {
+    io::Error::other(tr_with(
+        "There is no folder for the settings file: {error}",
+        &[("error", error)],
+    ))
+}
+
+/// Moves a broken settings file aside. Behind a link, the target is copied
+/// aside next to the link and emptied through it, so the link, such as one
+/// into a dotfiles folder, stays and gets the settings saved from now on.
+fn set_aside_broken(path: &Path) -> io::Result<PathBuf> {
+    let target = crate::files::link_target(path);
+    if target == path {
+        return crate::files::set_aside(path, "broken");
+    }
+    let aside = crate::files::copy_aside(&target, path, "broken")?;
+    if let Err(error) = crate::files::write_private(&target, b"{}") {
+        let _ = std::fs::remove_file(&aside);
+        return Err(error);
+    }
+    Ok(aside)
+}
+
+/// Whether a broken file was set aside next to `path` before, under the
+/// name [`set_aside_broken`] gives it.
+fn has_aside(path: &Path) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let prefix = format!("{}.broken-", name.to_string_lossy());
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+    })
+}
+
+fn refused(path: &Path, reason: &str) -> io::Error {
+    io::Error::other(tr_with(
+        "{file} could not be read ({error}), so it is not replaced.",
+        &[("file", &path.display().to_string()), ("error", reason)],
+    ))
 }
 
 #[cfg(test)]
@@ -618,13 +915,375 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("tw-settings-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn asides(&self) -> Vec<PathBuf> {
+            let mut asides: Vec<_> = std::fs::read_dir(&self.0)
+                .unwrap()
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("settings.json.broken-")
+                })
+                .collect();
+            asides.sort();
+            asides
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn running_as_root() -> bool {
+        // SAFETY: geteuid has no preconditions.
+        unsafe { libc::geteuid() == 0 }
+    }
+
     #[test]
-    fn broken_file_gives_defaults() {
-        let dir = std::env::temp_dir().join(format!("tw-settings-broken-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("settings.json");
-        std::fs::write(&path, "not json").unwrap();
-        assert!(Settings::load_from(path).bool(PRESERVE_CLIPBOARD, true));
-        let _ = std::fs::remove_dir_all(dir);
+    fn missing_or_empty_file_gives_defaults_and_saves() {
+        let folder = Folder::new("missing");
+        let path = folder.0.join("settings.json");
+        let mut settings = Settings::load_from(path.clone());
+        assert!(settings.problem().is_none());
+        assert!(settings.bool(PRESERVE_CLIPBOARD, true));
+        settings.set_bool(PRESERVE_CLIPBOARD, false).unwrap();
+        assert!(!Settings::load_from(path.clone()).bool(PRESERVE_CLIPBOARD, true));
+
+        std::fs::write(&path, " \n").unwrap();
+        let settings = Settings::load_from(path);
+        assert!(settings.problem().is_none());
+        assert!(folder.asides().is_empty());
+    }
+
+    #[test]
+    fn broken_file_is_set_aside_and_never_overwritten() {
+        let cases: [&[u8]; 5] = [b"not json", b"{\"a\": 1,}", b"[]", b"null", &[0xff, 0xfe]];
+        for (n, content) in cases.into_iter().enumerate() {
+            let folder = Folder::new(&format!("broken-{n}"));
+            let path = folder.0.join("settings.json");
+            std::fs::write(&path, content).unwrap();
+
+            let mut settings = Settings::load_from(path.clone());
+            assert!(settings.bool(PRESERVE_CLIPBOARD, true));
+            let asides = folder.asides();
+            assert_eq!(asides.len(), 1);
+            assert!(matches!(
+                settings.problem(),
+                Some(LoadProblem::SetAside { aside, .. }) if *aside == asides[0]
+            ));
+            assert!(!path.exists());
+
+            settings.set_bool(PRESERVE_CLIPBOARD, false).unwrap();
+            assert!(!Settings::load_from(path.clone()).bool(PRESERVE_CLIPBOARD, true));
+            assert_eq!(std::fs::read(&asides[0]).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn a_second_broken_file_gets_its_own_name() {
+        let folder = Folder::new("twice");
+        let path = folder.0.join("settings.json");
+        std::fs::write(&path, "first,").unwrap();
+        Settings::load_from(path.clone());
+        std::fs::write(&path, "second,").unwrap();
+        Settings::load_from(path.clone());
+        let asides = folder.asides();
+        assert_eq!(asides.len(), 2);
+        let mut contents: Vec<_> = asides
+            .iter()
+            .map(|p| std::fs::read_to_string(p).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, ["first,", "second,"]);
+    }
+
+    #[test]
+    fn peeking_never_moves_or_writes_the_file() {
+        let folder = Folder::new("peek");
+        let path = folder.0.join("settings.json");
+        std::fs::write(&path, r#"{"preferredAppLanguage": "de""#).unwrap();
+        let mut settings = Settings::peek_from(path.clone());
+        assert_eq!(settings.string(PREFERRED_APP_LANGUAGE), None);
+        assert!(matches!(
+            settings.problem(),
+            Some(LoadProblem::Unreadable { .. })
+        ));
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{"preferredAppLanguage": "de""#
+        );
+        assert!(folder.asides().is_empty());
+
+        std::fs::write(&path, r#"{"preferredAppLanguage": "de"}"#).unwrap();
+        let settings = Settings::peek_from(path);
+        assert_eq!(
+            settings.string(PREFERRED_APP_LANGUAGE).as_deref(),
+            Some("de")
+        );
+        assert!(settings.problem().is_none());
+    }
+
+    #[test]
+    fn an_unreadable_file_is_not_overwritten_until_it_can_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let folder = Folder::new("unreadable");
+        let path = folder.0.join("settings.json");
+        std::fs::write(&path, r#"{"someMacKey": 3, "preserveClipboard": true}"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        assert!(matches!(
+            settings.problem(),
+            Some(LoadProblem::Unreadable { .. })
+        ));
+        assert!(!settings.bool(PRESERVE_CLIPBOARD, false));
+        assert!(settings.set_bool(APP_FORMATTING, false).is_err());
+        assert!(settings.set_string(SELECTED_MODEL, "base").is_err());
+        assert!(folder.asides().is_empty());
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0);
+        // The values still change for this session.
+        assert!(!settings.bool(APP_FORMATTING, true));
+
+        // Once it can be read, the changes are laid over what it holds.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        settings
+            .set_values(vec![(SELECTED_MODEL, Value::Null)])
+            .unwrap();
+        let again = Settings::load_from(path.clone());
+        assert!(again.bool(PRESERVE_CLIPBOARD, false));
+        assert!(!again.bool(APP_FORMATTING, true));
+        assert_eq!(again.string(SELECTED_MODEL), None);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("someMacKey")
+        );
+    }
+
+    #[test]
+    fn a_folder_in_place_of_the_file_is_left_alone() {
+        let folder = Folder::new("folder");
+        let path = folder.0.join("settings.json");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside"), "keep").unwrap();
+        let mut settings = Settings::load_from(path.clone());
+        assert!(matches!(
+            settings.problem(),
+            Some(LoadProblem::Unreadable { .. })
+        ));
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+        assert_eq!(
+            std::fs::read_to_string(path.join("inside")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn an_undone_change_does_not_replace_the_file_s_value() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let folder = Folder::new("undo");
+        let path = folder.0.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"preferredAppLanguage": "de", "dictationRecoveryRetentionDays": 180}"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        // As General and Recovery undo a pick that could not be saved.
+        let before = settings.value(PREFERRED_APP_LANGUAGE).cloned();
+        assert!(
+            settings
+                .set_values(vec![(PREFERRED_APP_LANGUAGE, Value::from("ja"))])
+                .is_err()
+        );
+        settings.undo(PREFERRED_APP_LANGUAGE, before);
+        let before = settings.value(DICTATION_RECOVERY_RETENTION_DAYS).cloned();
+        assert!(
+            settings
+                .set_integer(DICTATION_RECOVERY_RETENTION_DAYS, 7)
+                .is_err()
+        );
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        settings.undo(DICTATION_RECOVERY_RETENTION_DAYS, before);
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        // A change that is undone and made again still counts.
+        let before = settings.value(PRESERVE_CLIPBOARD).cloned();
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+        settings.undo(PRESERVE_CLIPBOARD, before);
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        settings.set_bool(APP_FORMATTING, false).unwrap();
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        let again = Settings::load_from(path);
+        assert_eq!(again.string(PREFERRED_APP_LANGUAGE).as_deref(), Some("de"));
+        assert_eq!(again.integer(DICTATION_RECOVERY_RETENTION_DAYS), Some(180));
+        assert!(again.bool(PRESERVE_CLIPBOARD, false));
+        assert!(!again.bool(APP_FORMATTING, true));
+    }
+
+    #[test]
+    fn a_built_value_never_replaces_one_the_app_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let folder = Folder::new("built");
+        let path = folder.0.join("settings.json");
+        let profiles = plugin_key("com.typewhisper.openai-compatible", "profiles");
+        std::fs::write(
+            &path,
+            format!(r#"{{"{profiles}": [{{"id": "a"}}, {{"id": "b"}}, {{"id": "c"}}]}}"#),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        assert_eq!(settings.value(&profiles), None);
+        // A profile added to the stand-in list is refused, and not kept.
+        let local = serde_json::json!([{"id": "local"}]);
+        assert!(
+            settings
+                .set_built(vec![(&profiles, local.clone())])
+                .is_err()
+        );
+        assert_eq!(settings.value(&profiles), None);
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The app's list was built on the stand-in; the file holds another.
+        let refused = settings.set_built(vec![(&profiles, local.clone())]);
+        assert!(refused.unwrap_err().to_string().contains("restart"));
+        // The change kept meanwhile was laid over the file all the same.
+        assert!(Settings::load_from(path.clone()).bool(PRESERVE_CLIPBOARD, false));
+        assert!(settings.set_built(vec![(&profiles, local)]).is_err());
+        settings.set_bool(APP_FORMATTING, false).unwrap();
+        // A list the file did not hold was the stand-in's, so it may change.
+        settings
+            .set_built(vec![(TERMINAL_APPS, serde_json::json!(["kitty"]))])
+            .unwrap();
+
+        let again = Settings::load_from(path);
+        let ids: Vec<&str> = again
+            .value(&profiles)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|profile| profile["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(again.bool(PRESERVE_CLIPBOARD, false));
+        assert!(!again.bool(APP_FORMATTING, true));
+        assert_eq!(again.strings(TERMINAL_APPS), ["kitty"]);
+    }
+
+    #[test]
+    fn a_set_aside_file_leaves_stand_ins_until_set() {
+        let folder = Folder::new("stand-in");
+        let path = folder.0.join("settings.json");
+        std::fs::write(&path, r#"{"dictationRecoveryRetentionDays": 0,}"#).unwrap();
+        let mut settings = Settings::load_from(path.clone());
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        settings
+            .set_integer(DICTATION_RECOVERY_RETENTION_DAYS, 7)
+            .unwrap();
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+
+        // At the next start the file lacks the key, while the one set aside
+        // may still hold it.
+        std::fs::write(&path, r#"{"preserveClipboard": true}"#).unwrap();
+        let settings = Settings::load_from(path.clone());
+        assert!(settings.problem().is_none());
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        assert!(!settings.stands_in(PRESERVE_CLIPBOARD));
+
+        for aside in folder.asides() {
+            std::fs::remove_file(aside).unwrap();
+        }
+        let settings = Settings::load_from(path);
+        assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+    }
+
+    #[test]
+    fn a_broken_file_behind_a_link_keeps_the_link() {
+        let folder = Folder::new("broken-link");
+        let dotfiles = folder.0.join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        let target = dotfiles.join("typewhisper.json");
+        std::fs::write(&target, r#"{"a": 1,}"#).unwrap();
+        let path = folder.0.join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        let asides = folder.asides();
+        assert_eq!(asides.len(), 1);
+        assert!(matches!(
+            settings.problem(),
+            Some(LoadProblem::SetAside { aside, .. }) if *aside == asides[0]
+        ));
+        assert_eq!(std::fs::read_to_string(&asides[0]).unwrap(), r#"{"a": 1,}"#);
+        assert_eq!(std::fs::read_dir(&dotfiles).unwrap().count(), 1);
+
+        settings.set_bool(PRESERVE_CLIPBOARD, true).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            std::fs::read_to_string(&target)
+                .unwrap()
+                .contains(PRESERVE_CLIPBOARD)
+        );
+        // The next start finds a good file and sets nothing more aside.
+        assert!(Settings::load_from(path).problem().is_none());
+        assert_eq!(folder.asides().len(), 1);
+    }
+
+    #[test]
+    fn saves_through_a_link() {
+        let folder = Folder::new("link");
+        let target = folder.0.join("dotfiles.json");
+        std::fs::write(&target, r#"{"someMacKey": 3}"#).unwrap();
+        let path = folder.0.join("settings.json");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let mut settings = Settings::load_from(path.clone());
+        settings.set_bool(PRESERVE_CLIPBOARD, true).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert!(text.contains("someMacKey") && text.contains(PRESERVE_CLIPBOARD));
     }
 }

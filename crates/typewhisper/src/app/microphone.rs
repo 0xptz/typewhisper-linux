@@ -368,7 +368,9 @@ fn changed(app: &Rc<App>) {
         let mut microphone = app.microphone.borrow_mut();
         let mut settings = app.settings.borrow_mut();
         if microphone.unsaved || !microphone.priority.is_saved_in(&settings) {
-            let saved = settings.set_values(microphone.priority.stored());
+            // The list replaces the file's whole list, so it is refused
+            // while it was built on a stand-in; it stays unsaved.
+            let saved = settings.set_built(microphone.priority.stored());
             microphone.unsaved = saved.is_err();
             saved.err()
         } else {

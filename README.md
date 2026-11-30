@@ -112,6 +112,31 @@ Num Lock and Scroll Lock on, whichever modifier the layout puts them on. With
 several layouts, the key is the one that types the letter in the first layout
 that has it, in every layout.
 
+The settings are kept in `typewhisper/settings.json` in the config folder
+(`~/.var/app/com.typewhisper.TypeWhisper/config` for the Flatpak), with the
+macOS app's key names; plugin settings and server profiles are in the same
+file, API keys in the desktop's keyring. Each save writes a temporary file,
+syncs it and renames it into place, and a link in place of `settings.json`
+is written through, so a link into a dotfiles folder stays. A file that is
+not valid JSON, for example after a hand edit, is moved aside as
+`settings.json.broken-<yyyymmddThhmmssZ>` and the app starts on the default
+settings and says so in its window; behind a link, the target is copied
+there and emptied, so the link stays. A file the app cannot read, for want
+of permission or through a disk error, is never replaced: the app runs on
+the defaults and every change says it could not be saved, until the file can
+be read again. Then only the changes that were kept are laid over it; one
+the app undid because it could not be saved is not. Lists and maps, such as
+the server profiles, the microphone priority, the terminal apps and the X11
+hotkeys' keys, would replace the file's whole list, so a change to them is
+not saved while the file cannot be read; once it can be, a list the file
+holds can only be changed after a restart. While the settings in use are
+such stand-ins, recovery recordings are kept as with Never until a
+retention is picked, also at later starts while a
+`settings.json.broken-<time>` lies next to the settings file, so a default
+of 30 days deletes nothing the user chose to keep longer; Recovery shows the
+default then, so that picking Never saves it. A broken ducking journal is kept the same way as
+`ducking.json.broken-<time>` in the state folder.
+
 ## Layout
 
 | Path | Contents |

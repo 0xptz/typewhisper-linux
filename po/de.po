@@ -155,6 +155,21 @@ msgstr "Verwende diese Taste mit Strg, Alt oder Super. Funktionstasten, Einfg, P
 msgid "This combination is reserved."
 msgstr "Diese Kombination ist reserviert."
 
+#. Leave {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting."
+msgstr "{file} wurde erst nach dem Start von TypeWhisper gelesen; starte TypeWhisper neu, um diese Einstellung zu ändern."
+
+#. Leave {error} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "There is no folder for the settings file: {error}"
+msgstr "Es gibt keinen Ordner für die Einstellungsdatei: {error}"
+
+#. Leave {error} and {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} could not be read ({error}), so it is not replaced."
+msgstr "{file} konnte nicht gelesen werden ({error}) und wird deshalb nicht ersetzt."
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs crates/typewhisper/src/catalog/job.rs
 msgid "Cancelled"
 msgstr "Abgebrochen"
@@ -648,6 +663,16 @@ msgstr "Server mit der API von OpenAI, etwa LM Studio, Ollama, vLLM oder ein Clo
 #: crates/typewhisper/src/app.rs
 msgid "The keyring could not be read: {error}"
 msgstr "Der Schlüsselbund konnte nicht gelesen werden: {error}"
+
+#. Leave {file} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings."
+msgstr "Deine Einstellungsdatei konnte nicht gelesen werden und wurde als {file} beiseitegelegt. TypeWhisper wurde mit den Standardeinstellungen gestartet."
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read."
+msgstr "Deine Einstellungsdatei konnte nicht gelesen werden ({error}). TypeWhisper verwendet die Standardeinstellungen und speichert keine Änderungen, bis die Datei lesbar ist."
 
 #. Leave {keys} as it is.
 #: crates/typewhisper/src/app.rs
