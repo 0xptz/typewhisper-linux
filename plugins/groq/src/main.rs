@@ -522,6 +522,18 @@ mod tests {
     }
 
     #[test]
+    fn reports_an_answer_without_text_as_a_server_error() {
+        let (url, _received) = fake_groq("200 OK", r#"{"error":{"message":"busy"}}"#);
+        let mut plugin = Plugin::new(&url);
+        initialize(&mut plugin);
+        configure(&mut plugin, json!({"secrets": {"api-key": "gsk_test"}}));
+        let reply = dictate(&mut plugin, None, None);
+        assert_eq!(reply["error"]["code"], TRANSCRIPTION_FAILED);
+        assert_eq!(reply["error"]["data"]["kind"], "server");
+        assert_eq!(reply["result"], Value::Null);
+    }
+
+    #[test]
     fn reports_a_rejected_key_by_its_kind() {
         let (url, received) = fake_groq(
             "401 Unauthorized",
