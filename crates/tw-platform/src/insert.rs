@@ -13,6 +13,9 @@
 //! To preserve the clipboard, the session reads what the clipboard holds before
 //! the paste and offers it again afterwards. The desktop fetches it once, as it
 //! does with every new selection, and keeps it after the session closes.
+//! Every path reads the types in [`read_order`] and, once the `image/png` is
+//! read, leaves out the images a toolkit encodes from it ([`skips`]). A type
+//! that cannot be read in full is left out as a whole, never cut short.
 //!
 //! Where the compositor offers Wayland data-control (KDE Plasma, wlroots), the
 //! clipboard goes through that instead, see [`crate::data_control`], and the
@@ -81,6 +84,96 @@ const COPY_WAIT: Duration = Duration::from_secs(1);
 
 /// The clipboard content before a paste, one entry per MIME type.
 type Snapshot = Vec<(String, Vec<u8>)>;
+
+/// The type a snapshot keeps of a copied image.
+pub(crate) const PNG: &str = "image/png";
+
+/// Image types a toolkit encodes on request from the picture it also offers
+/// as `image/png`: GTK 3 offers every format gdk-pixbuf can write, GTK 4 and
+/// Qt a few more. Reading them costs time and the snapshot's budget and adds
+/// nothing the PNG lacks.
+const REENCODED_IMAGES: &[&str] = &[
+    "image/jpeg",
+    "image/bmp",
+    "image/x-bmp",
+    "image/x-MS-bmp",
+    "image/x-icon",
+    "image/x-ico",
+    "image/x-win-bitmap",
+    "image/vnd.microsoft.icon",
+    "application/ico",
+    "image/ico",
+    "image/icon",
+    "text/ico",
+    "image/tiff",
+    "image/webp",
+    "audio/x-riff",
+    "image/x-portable-bitmap",
+    "image/x-portable-graymap",
+    "image/x-portable-pixmap",
+    "image/x-portable-anymap",
+    "image/x-xbitmap",
+    "image/x-xpixmap",
+    "image/x-tga",
+    "image/x-icns",
+];
+
+/// Whether `name` is one of the image types encoded from a PNG on request.
+pub(crate) fn is_reencoded_image(name: &str) -> bool {
+    REENCODED_IMAGES
+        .iter()
+        .any(|t| t.eq_ignore_ascii_case(name))
+}
+
+/// Text, links and copied files.
+fn is_text(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("text/")
+        || lower.starts_with("x-special/")
+        || matches!(
+            lower.as_str(),
+            "utf8_string" | "string" | "text" | "compound_text"
+        )
+}
+
+/// The order in which a snapshot reads the clipboard types `names`, as
+/// indices: text, links and copied files first, then `image/png`, then the
+/// rest as offered. What matters most is read before time or budget runs out.
+pub(crate) fn read_order(names: &[&str]) -> Vec<usize> {
+    let rank = |name: &str| {
+        if is_reencoded_image(name) {
+            2
+        } else if is_text(name) {
+            0
+        } else if name.eq_ignore_ascii_case(PNG) {
+            1
+        } else {
+            2
+        }
+    };
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by_key(|&index| rank(names[index]));
+    order
+}
+
+/// Whether a snapshot that reads in [`read_order`] leaves out the type
+/// `name`: an image encoded on request from an `image/png` already read.
+/// Before the PNG is read, or when it could not be, those encodings are the
+/// image, so they are read in its place.
+pub(crate) fn skips(name: &str, png_read: bool) -> bool {
+    png_read && is_reencoded_image(name)
+}
+
+/// Why one clipboard type was not read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Unread {
+    /// The owner or the desktop reported an error.
+    Failed,
+    /// More than the snapshot had left.
+    TooLarge,
+    /// Not finished in time.
+    Unfinished,
+}
 
 /// The keys that paste in the focused app.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -279,7 +372,8 @@ impl TextInserter {
     pub async fn copy(&self, text: &str) -> Result<(), InsertError> {
         if crate::x11::is_session() {
             let text = text.to_owned();
-            return crate::x11::unblock(move || crate::x11::offer(&text))
+            // A copy is meant to stay, also in clipboard histories.
+            return crate::x11::unblock(move || crate::x11::offer(&text, crate::x11::Stay::Kept))
                 .await
                 .map(drop)
                 .map_err(InsertError::Clipboard);
@@ -430,12 +524,20 @@ async fn insert_x11(
 ) -> Result<Paste, InsertError> {
     use crate::x11;
     let saved = if preserve_clipboard {
-        x11::unblock(|| x11::snapshot(SNAPSHOT_LIMIT, READ_TIMEOUT)).await
+        x11::unblock(|| x11::snapshot(SNAPSHOT_LIMIT, READ_TIMEOUT, READ_TIMEOUT * 4)).await
     } else {
         None
     };
     let owned = text.to_owned();
-    let offer = x11::unblock(move || x11::offer(&owned))
+    // With the setting on, clipboard managers should not keep the dictation,
+    // as on macOS and on the data-control path. While the previous content is
+    // to come back, quitting does not hand the dictation on either.
+    let stay = match (preserve_clipboard, saved.is_some()) {
+        (false, _) => x11::Stay::Kept,
+        (true, false) => x11::Stay::Marked,
+        (true, true) => x11::Stay::Transient,
+    };
+    let offer = x11::unblock(move || x11::offer(&owned, stay))
         .await
         .map_err(InsertError::Clipboard)?;
     let pasted = async {
@@ -472,8 +574,12 @@ async fn insert_x11(
     restored.map(|()| pasted)
 }
 
-/// Reads every type the clipboard offers. `None` when the content cannot be
-/// read in full or is too large; then nothing is restored.
+/// Reads the types the clipboard offers in [`read_order`], but not the images
+/// encoded from an `image/png` it read (see [`skips`]). A type the portal fails to
+/// read or that does not fit in what is left of [`SNAPSHOT_LIMIT`] is left
+/// out as a whole, so a restored clipboard may lack a rich format. `None`,
+/// so that nothing is restored, when a type does not finish in time or none
+/// could be read.
 ///
 /// GNOME reports no owner for an empty clipboard. An empty clipboard comes back
 /// as empty text, because an empty selection does not clear it there.
@@ -517,39 +623,73 @@ async fn snapshot(
     if owner.mime_types().is_empty() {
         return Some(empty());
     }
-    let mut saved = Snapshot::new();
+    let mimes = owner.mime_types();
+    let names: Vec<&str> = mimes.iter().map(String::as_str).collect();
+    let mut saved = Vec::new();
     let mut total = 0u64;
-    for mime in owner.mime_types() {
-        // A type that cannot be read in full would come back damaged.
-        let bytes = read_selection(clipboard, session, mime, SNAPSHOT_LIMIT - total).await?;
-        total += bytes.len() as u64;
-        saved.push((mime.clone(), bytes));
+    let mut png_read = false;
+    for index in read_order(&names) {
+        let mime = &mimes[index];
+        if skips(mime, png_read) {
+            continue;
+        }
+        // A type that cannot be read in full would come back damaged: it is
+        // left out, and a hung owner ends the snapshot.
+        match read_selection(clipboard, session, mime, SNAPSHOT_LIMIT - total).await {
+            Ok(bytes) => {
+                total += bytes.len() as u64;
+                png_read |= mime.eq_ignore_ascii_case(PNG);
+                saved.push((index, mime.clone(), bytes));
+            }
+            Err(Unread::Failed | Unread::TooLarge) => {
+                eprintln!("typewhisper: the clipboard is restored without {mime}");
+            }
+            Err(Unread::Unfinished) => return None,
+        }
     }
-    Some(saved)
+    // Restoring nothing would empty a clipboard that has content.
+    (!saved.is_empty()).then(|| in_offer_order(saved))
 }
 
-/// Reads one clipboard type. `None` when it fails, times out or exceeds `limit`.
+/// The types a snapshot read, `(index in the offer, type, content)`, back in
+/// the order the owner offered them, which an app pasting may go by.
+pub(crate) fn in_offer_order(mut read: Vec<(usize, String, Vec<u8>)>) -> Snapshot {
+    read.sort_by_key(|(index, _, _)| *index);
+    read.into_iter()
+        .map(|(_, mime, bytes)| (mime, bytes))
+        .collect()
+}
+
+/// Reads one clipboard type, `limit` bytes at most.
 async fn read_selection(
     clipboard: &Clipboard,
     session: &Session<RemoteDesktop>,
     mime: &str,
     limit: u64,
-) -> Option<Vec<u8>> {
-    let fd = clipboard.selection_read(session, mime).await.ok()?;
+) -> Result<Vec<u8>, Unread> {
+    let fd = clipboard
+        .selection_read(session, mime)
+        .await
+        .map_err(|_| Unread::Failed)?;
     let file = std::fs::File::from(std::os::fd::OwnedFd::from(fd));
-    let reader = async_io::Async::new(file).ok()?;
+    let reader = async_io::Async::new(file).map_err(|_| Unread::Failed)?;
     let mut bytes = Vec::new();
-    let complete = {
+    let read = {
         // One byte more than the limit shows that the content is too large.
         let mut limited = reader.take(limit + 1);
         let read = limited.read_to_end(&mut bytes);
         pin_mut!(read);
-        matches!(
-            future::select(read, Timer::after(READ_TIMEOUT)).await,
-            future::Either::Left((Ok(_), _))
-        )
+        match future::select(read, Timer::after(READ_TIMEOUT)).await {
+            future::Either::Left((Ok(_), _)) => Ok(()),
+            future::Either::Left((Err(_), _)) => Err(Unread::Failed),
+            future::Either::Right(_) => Err(Unread::Unfinished),
+        }
     };
-    (complete && bytes.len() as u64 <= limit).then_some(bytes)
+    read?;
+    if bytes.len() as u64 > limit {
+        return Err(Unread::TooLarge);
+    }
+    Ok(bytes)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -838,6 +978,110 @@ mod tests {
                 (Keysym(0x76), Released),
                 (Keysym(0xffe1), Released),
                 (Keysym(0xffe3), Released),
+            ]
+        );
+    }
+
+    /// What GTK 3 offers for an image (gtk_clipboard_set_image): every
+    /// format gdk-pixbuf can write, as on Linux Mint 22.
+    const GTK3_IMAGE: &[&str] = &[
+        "image/png",
+        "image/jpeg",
+        "image/bmp",
+        "image/x-bmp",
+        "image/x-MS-bmp",
+        "image/x-icon",
+        "image/x-ico",
+        "image/x-win-bitmap",
+        "image/vnd.microsoft.icon",
+        "application/ico",
+        "image/ico",
+        "image/icon",
+        "text/ico",
+        "image/tiff",
+        "image/webp",
+        "audio/x-riff",
+    ];
+
+    /// The types a snapshot keeps when the reads of `failing` fail and the
+    /// others succeed, in the order it reads them.
+    fn kept<'a>(names: &[&'a str], failing: &[&str]) -> Vec<&'a str> {
+        let mut png_read = false;
+        let mut kept = Vec::new();
+        for index in read_order(names) {
+            let name = names[index];
+            if skips(name, png_read) || failing.contains(&name) {
+                continue;
+            }
+            png_read |= name.eq_ignore_ascii_case(PNG);
+            kept.push(name);
+        }
+        kept
+    }
+
+    #[test]
+    fn keeps_the_png_of_an_image_and_not_its_encodings() {
+        assert_eq!(kept(GTK3_IMAGE, &[]), ["image/png"]);
+        // The PNG is read before them; text/ico is no text.
+        assert_eq!(read_order(GTK3_IMAGE)[0], 0);
+        let order = read_order(&["text/ico", "image/png", "UTF8_STRING"]);
+        assert_eq!(order, [2, 1, 0]);
+        // An image that is no encoding of the PNG stays.
+        assert_eq!(
+            kept(&["image/svg+xml", "image/png"], &[]),
+            ["image/png", "image/svg+xml"]
+        );
+        // Without a PNG, the other formats are the image.
+        assert_eq!(kept(&["image/jpeg"], &[]), ["image/jpeg"]);
+        assert_eq!(
+            kept(&["image/bmp", "image/tiff"], &[]),
+            ["image/bmp", "image/tiff"]
+        );
+        // A PNG that cannot be read leaves its encodings as the image.
+        assert_eq!(
+            kept(&["image/png", "image/jpeg"], &["image/png"]),
+            ["image/jpeg"]
+        );
+    }
+
+    #[test]
+    fn reads_text_first_and_keeps_it() {
+        let names = [
+            "image/x-xpixmap",
+            "x-special/gnome-copied-files",
+            "application/x-qt-image",
+            "image/png",
+            "text/html",
+            "UTF8_STRING",
+            "STRING",
+            "TEXT",
+            "COMPOUND_TEXT",
+            "text/plain;charset=utf-8",
+            "text/uri-list",
+        ];
+        assert_eq!(read_order(&names), [1, 4, 5, 6, 7, 8, 9, 10, 3, 0, 2]);
+        let read: Vec<&str> = read_order(&names).into_iter().map(|i| names[i]).collect();
+        assert_eq!(
+            kept(&names, &[]),
+            read.iter()
+                .filter(|n| **n != "image/x-xpixmap")
+                .copied()
+                .collect::<Vec<_>>()
+        );
+        assert!(kept(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn restores_in_offer_order() {
+        let read = vec![
+            (2, "text/plain".to_owned(), vec![2]),
+            (0, "image/png".to_owned(), vec![0]),
+        ];
+        assert_eq!(
+            in_offer_order(read),
+            [
+                ("image/png".to_owned(), vec![0]),
+                ("text/plain".to_owned(), vec![2])
             ]
         );
     }
