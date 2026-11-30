@@ -220,6 +220,8 @@ async fn focused_object_in(
     let mut level = vec![window];
     let mut searched = 0;
     while !level.is_empty() && searched < SEARCH_LIMIT {
+        // A wide level is searched only as far as the limit allows.
+        level.truncate(SEARCH_LIMIT - searched);
         searched += level.len();
         let states = future::join_all(level.iter().map(|o| states(connection, o))).await;
         let mut showing = Vec::new();
