@@ -21,3 +21,5 @@ futures-util = "0.3"
 regex = "1"
 unicode-segmentation = "1"
 gtk4-layer-shell = "0.8"
+# Quitting cleanly on SIGTERM, SIGINT and SIGHUP; glib 0.22 has no Unix signals.
+glib-unix = "0.22"

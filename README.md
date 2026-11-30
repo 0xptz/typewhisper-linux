@@ -38,6 +38,11 @@ settings daemon). Quitting in the middle of a paste with "Preserve clipboard con
 on leaves the clipboard empty: the dictation is not meant to stay, and its previous
 content was not put back yet.
 
+On quitting, the app gives back what it changed in other programs: ducked volumes,
+paused players, the KWin script and its global shortcuts, and the clipboard as above.
+It does so also when it is ended with SIGTERM, SIGINT (Ctrl+C) or SIGHUP, but not
+with SIGKILL, which `flatpak kill` sends.
+
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell
 extension reports it on GNOME, and on KDE Plasma the app loads a small KWin script

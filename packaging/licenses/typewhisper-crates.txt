@@ -2139,6 +2139,8 @@ Used by:
   gio 0.22.11 (https://github.com/gtk-rs/gtk-rs-core)
   glib-macros 0.22.11 (https://github.com/gtk-rs/gtk-rs-core)
   glib-sys 0.22.11 (https://github.com/gtk-rs/gtk-rs-core)
+  glib-unix-sys 0.22.9 (https://github.com/gtk-rs/gtk-rs-core)
+  glib-unix 0.22.8 (https://github.com/gtk-rs/gtk-rs-core)
   glib 0.22.11 (https://github.com/gtk-rs/gtk-rs-core)
   gobject-sys 0.22.9 (https://github.com/gtk-rs/gtk-rs-core)
   graphene-rs 0.22.8 (https://github.com/gtk-rs/gtk-rs-core)
