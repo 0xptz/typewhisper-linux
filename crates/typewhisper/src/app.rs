@@ -26,7 +26,7 @@ use tw_platform::audio::{LevelMeter, Recorder, SAMPLE_RATE};
 use tw_platform::i18n::{n_, tr, tr_with};
 use tw_platform::insert::{KeyInput, Paste, PasteKeys, TextInserter};
 use tw_platform::secrets::{SecretError, SecretStore};
-use tw_platform::settings::{self, Settings};
+use tw_platform::settings::{self, LoadProblem, Settings};
 use tw_platform::shortcuts::{
     self as shortcuts, BindError, Command, KeyProblem, PressInterpreter, ShortcutEvent,
     ShortcutSession, Signal,
@@ -387,6 +387,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     let (setup_inputs, inputs) = async_channel::unbounded();
     let (tray_events, tray_inputs) = async_channel::unbounded();
     let settings = Settings::load();
+    let settings_notice = settings.problem().map(settings_notice);
     // In an X11 session the user records the keys, which are settings.
     let triggers = shortcuts::records_keys()
         .then(|| hotkeys::triggers_from_value(settings.value(settings::X11_HOTKEY_TRIGGERS)));
@@ -427,6 +428,9 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         installer: RefCell::new(installer::Installer::new()),
     });
     installer::start(&app);
+    if let Some(text) = settings_notice {
+        app.ui.window.notice_when_shown(text);
+    }
     start_recovery(&app);
     app.refresh_model();
     app.refresh_typing_row();
@@ -1273,11 +1277,7 @@ impl App {
 
     /// How long recovery recordings stay, as saved.
     fn retention(&self) -> Retention {
-        Retention::from_value(
-            self.settings
-                .borrow()
-                .integer(settings::DICTATION_RECOVERY_RETENTION_DAYS),
-        )
+        retention_in(&self.settings.borrow())
     }
 
     /// Removes the recovery recordings past their time, and lists the rest.
@@ -2777,6 +2777,20 @@ fn read_api_key(app: &Rc<App>, engine: &str) {
     ));
 }
 
+/// What the user is told when the settings file was not used at the start.
+fn settings_notice(problem: &LoadProblem) -> String {
+    match problem {
+        LoadProblem::SetAside { aside, .. } => tr_with(
+            "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings.",
+            &[("file", &aside.display().to_string())],
+        ),
+        LoadProblem::Unreadable { reason } => tr_with(
+            "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read.",
+            &[("error", reason)],
+        ),
+    }
+}
+
 /// Where the app remembers the hotkeys of an X11 session (`x11`) or of the
 /// portal, in its state folder.
 fn hotkeys_path(x11: bool) -> std::io::Result<std::path::PathBuf> {
@@ -4239,6 +4253,17 @@ fn reload_error(state: &ModelState) -> String {
     }
 }
 
+/// How long recovery recordings stay. While the settings file could not be
+/// used and no retention was picked since, it is Never: the default would
+/// stand in for the user's choice and could delete recordings the user
+/// chose to keep longer.
+fn retention_in(settings: &Settings) -> Retention {
+    if settings.stands_in(settings::DICTATION_RECOVERY_RETENTION_DAYS) {
+        return Retention::Never;
+    }
+    Retention::from_value(settings.integer(settings::DICTATION_RECOVERY_RETENTION_DAYS))
+}
+
 /// Recovers the recording of a dictation that the app did not live to end,
 /// removes recordings past their time, now and every hour, and wires up
 /// Recovery.
@@ -4289,6 +4314,11 @@ fn start_recovery(app: &Rc<App>) {
             if retention == previous {
                 return;
             }
+            let before = app
+                .settings
+                .borrow()
+                .value(settings::DICTATION_RECOVERY_RETENTION_DAYS)
+                .cloned();
             let saved = app.settings.borrow_mut().set_integer(
                 settings::DICTATION_RECOVERY_RETENTION_DAYS,
                 retention.value(),
@@ -4296,10 +4326,9 @@ fn start_recovery(app: &Rc<App>) {
             if let Err(error) = saved {
                 // Nothing is deleted under a choice that would not survive a
                 // restart; the picker goes back to the saved one.
-                let _ = app.settings.borrow_mut().set_integer(
-                    settings::DICTATION_RECOVERY_RETENTION_DAYS,
-                    previous.value(),
-                );
+                app.settings
+                    .borrow_mut()
+                    .undo(settings::DICTATION_RECOVERY_RETENTION_DAYS, before);
                 app.ui.recovery.show_retention(previous);
                 app.toast(&tr_with(
                     "The setting could not be saved: {error}",
@@ -4553,6 +4582,45 @@ mod tests {
             origin: tw_plugin_host::Origin::Catalog,
             incompatible: None,
         }
+    }
+
+    #[test]
+    fn retention_is_never_while_the_settings_stand_in() {
+        let dir = std::env::temp_dir().join(format!("tw-app-retention-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        std::fs::write(&path, r#"{"dictationRecoveryRetentionDays": 7}"#).unwrap();
+        assert_eq!(
+            retention_in(&Settings::load_from(path.clone())),
+            Retention::Days(7)
+        );
+        std::fs::write(&path, "{}").unwrap();
+        assert_eq!(
+            retention_in(&Settings::load_from(path.clone())),
+            Retention::DEFAULT
+        );
+
+        // A broken file is set aside; its retention is not known.
+        std::fs::write(&path, r#"{"dictationRecoveryRetentionDays": 0,}"#).unwrap();
+        let mut settings = Settings::load_from(path.clone());
+        assert_eq!(retention_in(&settings), Retention::Never);
+        settings
+            .set_integer(
+                settings::DICTATION_RECOVERY_RETENTION_DAYS,
+                Retention::Days(1).value(),
+            )
+            .unwrap();
+        assert_eq!(retention_in(&settings), Retention::Days(1));
+
+        // Neither is that of a file that is not read, here one only peeked at.
+        std::fs::write(&path, "[").unwrap();
+        assert_eq!(
+            retention_in(&Settings::peek_from(path.clone())),
+            Retention::Never
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

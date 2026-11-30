@@ -91,6 +91,11 @@ fn choose_language(app: &Rc<App>) {
         .settings
         .borrow()
         .string(settings::PREFERRED_APP_LANGUAGE);
+    let before_value = app
+        .settings
+        .borrow()
+        .value(settings::PREFERRED_APP_LANGUAGE)
+        .cloned();
     let stored = |code: Option<&str>| code.map_or(Value::Null, Value::from);
     let saved = app
         .settings
@@ -113,10 +118,9 @@ fn choose_language(app: &Rc<App>) {
         AfterPick::GoBack => {
             // The settings keep the new value in memory; a later save of
             // another setting would write it.
-            let _ = app.settings.borrow_mut().set_values(vec![(
-                settings::PREFERRED_APP_LANGUAGE,
-                stored(before.as_deref()),
-            )]);
+            app.settings
+                .borrow_mut()
+                .undo(settings::PREFERRED_APP_LANGUAGE, before_value);
             // The picker keeps the pick while it reports it.
             glib::idle_add_local_once(glib::clone!(
                 #[weak]
