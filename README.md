@@ -110,6 +110,20 @@ Num Lock and Scroll Lock on, whichever modifier the layout puts them on. With
 several layouts, the key is the one that types the letter in the first layout
 that has it, in every layout.
 
+The settings are kept in `typewhisper/settings.json` in the config folder
+(`~/.var/app/com.typewhisper.TypeWhisper/config` for the Flatpak), with the
+macOS app's key names; plugin settings and server profiles are in the same
+file, API keys in the desktop's keyring. Each save writes a temporary file,
+syncs it and renames it into place, and a link in place of `settings.json`
+is written through, so a link into a dotfiles folder stays. A file that is
+not valid JSON, for example after a hand edit, is moved aside as
+`settings.json.broken-<yyyymmddThhmmssZ>` and the app starts on the default
+settings and says so in its window. A file the app cannot read, for want of
+permission or through a disk error, is never replaced: the app runs on the
+defaults and every change says it could not be saved, until the file can be
+read again. A broken ducking journal is kept the same way as
+`ducking.json.broken-<time>` in the state folder.
+
 ## Layout
 
 | Path | Contents |
