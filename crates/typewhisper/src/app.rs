@@ -3075,30 +3075,36 @@ async fn apply_triggers(
     };
     app.hotkeys.borrow_mut().set_triggers(triggers.clone());
     if !app.hotkeys.borrow().is_paused() {
-        // A dictation from the status menu may have started meanwhile; its
-        // held key's release must reach the session that runs.
-        while app.hotkeys.borrow().is_binding() || app.rebind_would_cut_recording() {
-            glib::timeout_future(Duration::from_millis(300)).await;
-        }
+        wait_to_rebind(&app).await;
         let list = rebind_list(&app);
         bind_hotkeys(Rc::clone(&app), list).await;
-        let refused = {
+        // Why the new keys cannot stay, as a toast: the recorded key is
+        // taken, or the bind failed, which the next bind would no longer
+        // show.
+        let refusal = {
             let hotkeys = app.hotkeys.borrow();
-            !hotkeys.is_open()
-                || recorded.as_ref().is_some_and(|(action, trigger)| {
-                    hotkeys.problem(*action, trigger) == Some(KeyProblem::Taken)
-                })
-        };
-        if refused {
-            app.hotkeys.borrow_mut().set_triggers(old);
-            let list = rebind_list(&app);
-            bind_hotkeys(Rc::clone(&app), list).await;
-            if let Some((_, trigger)) = &recorded {
+            let taken = recorded.as_ref().filter(|(action, trigger)| {
+                hotkeys.problem(*action, trigger) == Some(KeyProblem::Taken)
+            });
+            if let Some((_, trigger)) = taken {
                 let label = shortcuts::trigger_label(trigger).unwrap_or_default();
-                app.toast(&tr_with(
+                Some(Some(tr_with(
                     "{keys} is taken by another app.",
                     &[("keys", &label)],
-                ));
+                )))
+            } else if !hotkeys.is_open() {
+                Some(hotkeys.error().map(str::to_owned))
+            } else {
+                None
+            }
+        };
+        if let Some(toast) = refusal {
+            app.hotkeys.borrow_mut().set_triggers(old);
+            wait_to_rebind(&app).await;
+            let list = rebind_list(&app);
+            bind_hotkeys(Rc::clone(&app), list).await;
+            if let Some(toast) = toast {
+                app.toast(&toast);
             }
             return;
         }
@@ -3111,6 +3117,15 @@ async fn apply_triggers(
         ));
     }
     app.refresh_hotkeys();
+}
+
+/// Waits until a bind may close the session: no other bind runs, and no
+/// dictation from the status menu runs, whose held key's release must reach
+/// the session that runs.
+async fn wait_to_rebind(app: &App) {
+    while app.hotkeys.borrow().is_binding() || app.rebind_would_cut_recording() {
+        glib::timeout_future(Duration::from_millis(300)).await;
+    }
 }
 
 /// The list a change of keys binds again: the one that bound, or every

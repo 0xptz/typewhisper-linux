@@ -2176,7 +2176,8 @@ impl Listener {
     }
 
     /// Grabs the keys the shortcuts have under the keymap now, and tells the
-    /// app when one moved. Errs when the app no longer listens.
+    /// app when one moved or why a key has no grab changed. Errs when the
+    /// app no longer listens.
     fn refresh(&self) -> Result<(), ()> {
         let connection = &*self.connection;
         let (keymap, mods) = match read_keyboard(connection) {
@@ -2191,13 +2192,18 @@ impl Listener {
             if state.closed {
                 return Ok(());
             }
-            let before = state.bindings();
+            let before = (state.bindings(), state.problems());
             let mut regrabbed = false;
             for held in &mut state.shortcuts {
                 let trigger = held.trigger.clone();
                 let resolved = resolve(&keymap, &mods, &trigger);
                 let new = resolved.as_ref().ok().cloned();
                 if new == held.target {
+                    // A key without a grab still has one: say why now, as a
+                    // key another app took may have left the layout.
+                    if new.is_none() {
+                        held.problem = resolved.err().map(Unbound::problem);
+                    }
                     continue;
                 }
                 regrabbed = true;
@@ -2254,8 +2260,9 @@ impl Listener {
                 state.publish_bare(self.session, &self.signals);
                 let _ = connection.flush();
             }
-            let after = state.bindings();
-            (after != before).then_some(after)
+            let after = (state.bindings(), state.problems());
+            // The app reads the problems again on any change.
+            (after != before).then_some(after.0)
         };
         match changed {
             Some(bindings) => self
@@ -3197,6 +3204,71 @@ mod tests {
         assert_eq!(next_signal(&signals), changed(""));
         assert_eq!(grabs.bindings()[0].trigger_description, "");
         grabs.close();
+    }
+
+    /// A key that comes into the layout while another client holds it, and
+    /// leaves it again: its problem follows both changes, and the app hears
+    /// of each, although the key never gets a grab.
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn reports_why_a_key_without_a_grab_has_none() {
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        let (number, sym) = (20..=24)
+            .map(|n| (n, 0xffbe + n - 1))
+            .find(|&(_, sym)| keymap.keycode(sym).is_none())
+            .expect("a free keysym among F20 to F24");
+        let free = (keymap.first..=connection.setup().max_keycode)
+            .rev()
+            .find(|&keycode| keymap.keysyms_of(keycode).iter().all(|&s| s == 0))
+            .expect("a keycode without keysyms");
+        let trigger = format!("CTRL+SHIFT+F{number}");
+        // Another app holds Ctrl+Shift on the free keycode.
+        let (other, _) = connect().unwrap();
+        other
+            .grab_key(
+                false,
+                root,
+                ModMask::CONTROL | ModMask::SHIFT,
+                free,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        let shortcut = NewBinding {
+            id: "held".into(),
+            description: "held".into(),
+            triggers: vec![trigger.clone()],
+        };
+        let (grabs, _, signals) = Grabs::bind(&[shortcut]).unwrap();
+        let problems = |problem| vec![("held".to_owned(), trigger.clone(), problem)];
+        assert_eq!(grabs.problems(), problems(KeyProblem::NotInLayout));
+        let per_keycode = keymap.per_keycode;
+        let restore = Restore {
+            connection: &connection,
+            keycode: free,
+            keysyms: vec![0; per_keycode],
+        };
+        let mut keysyms = vec![0; per_keycode];
+        keysyms[0] = sym;
+        connection
+            .change_keyboard_mapping(1, free, u8::try_from(per_keycode).unwrap(), &keysyms)
+            .unwrap()
+            .check()
+            .unwrap();
+        let unbound = Some(Signal::Changed(vec![Binding {
+            id: "held".into(),
+            trigger_description: String::new(),
+        }]));
+        assert_eq!(next_signal(&signals), unbound);
+        assert_eq!(grabs.problems(), problems(KeyProblem::Taken));
+        drop(restore);
+        assert_eq!(next_signal(&signals), unbound);
+        assert_eq!(grabs.problems(), problems(KeyProblem::NotInLayout));
+        grabs.close();
+        drop(other);
     }
 
     /// Turns Num Lock on for the test, whichever modifier it sets, and back

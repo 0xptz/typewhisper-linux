@@ -83,12 +83,12 @@ Hybrid starts with Ctrl+Alt+D and Esc cancels a running dictation. As the deskto
 has no settings for the app's keys, the Hotkeys page records them, as on macOS:
 each hotkey can have one or more keys, a click on a key records another in its
 place, and a key that another hotkey had moves to the new one. A key needs Ctrl,
-Alt or Super, except F1 to F24, Insert, Pause and the media keys; Ctrl+V,
-Ctrl+Shift+V and Shift+Insert stay free for pasting, and the keys the X server or
-the window manager keep, such as Ctrl+Alt+F1 or Alt+Tab, are refused. Modifier
-keys alone, such as Ctrl+Shift, cannot be a hotkey on X11. A key that another app
-grabbed is refused while recording, and a recorded key that another app took
-later shows "Taken by another app" with "Try Again". The window manager's own
+Alt or Super, except F1 to F24, Insert, Pause and the media keys; Ctrl+V (also
+with Shift, Alt or Super) and Shift+Insert stay free for pasting, and the keys
+the X server or the window manager keep, such as Ctrl+Alt+F1 or Alt+Tab, are
+refused. Modifier keys alone, such as Ctrl+Shift, cannot be a hotkey on X11. A
+key that another app grabbed is refused while recording, and a recorded key that
+another app took later shows "Taken by another app" with "Try Again". The window manager's own
 shortcuts are not seen as taken on Cinnamon, which grabs them through XInput 2:
 recording Ctrl+Alt+T there takes it from Cinnamon's terminal shortcut. The keys
 are kept in `settings.json` under `x11HotkeyTriggers`, in the XDG shortcuts
