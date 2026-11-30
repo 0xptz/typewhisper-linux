@@ -54,7 +54,7 @@ use crate::kwin_script;
 use crate::languages::{self, LanguageSelection, Task};
 use crate::output::{self, Delivery, Preferences, ReviewReason, Target};
 use crate::overlay::Overlay;
-use crate::pages::advanced::{AdvancedPage, EscapeNote};
+use crate::pages::advanced::{AdvancedPage, EscapeFacts, EscapeNote};
 use crate::pages::dictation::DictationPage;
 use crate::pages::discover::DiscoverPage;
 use crate::pages::general::GeneralPage;
@@ -185,6 +185,9 @@ struct State {
     /// Counts what the app learned of the hotkeys' keys, so that a list
     /// that was asked for earlier does not undo a newer change.
     keys_generation: u64,
+    /// When the app bound the hotkeys again by itself after the desktop
+    /// closed their session, see `hotkeys_lost`.
+    hotkey_rebinds: Vec<Instant>,
     interpreter: PressInterpreter,
     paste: PasteOnRelease,
     escape: EscapeConfirmation,
@@ -1135,6 +1138,8 @@ impl App {
             hotkeys.can_configure() && !self.configuring.get(),
         );
         drop(hotkeys);
+        // Advanced points to the Cancel hotkey only while it has a bound key.
+        self.refresh_escape_note();
         self.refresh_hero();
     }
 
@@ -1215,7 +1220,7 @@ impl App {
         let state = self.state.borrow();
         EscapeRoute::new(EscapeMeans {
             x11,
-            gnome: is_gnome(),
+            gnome_shell: is_gnome_shell(),
             extension: state.bridge.as_ref().is_some_and(|b| b.takes_cancel_key()),
             kglobalaccel: state.kglobalaccel.is_some(),
             portal: state.connection.is_some(),
@@ -1225,21 +1230,18 @@ impl App {
     /// Advanced says when the desktop gives the app no Esc.
     fn refresh_escape_note(&self) {
         let route = self.escape_route();
-        let x11 = self.hotkeys.borrow().records_keys();
+        let hotkeys = self.hotkeys.borrow();
         let state = self.state.borrow();
-        let note = match route {
-            // Without the session bus no hotkey binds, which the hotkeys'
-            // notice says; X11 needs no extension.
-            EscapeRoute::None if x11 => EscapeNote::None,
-            EscapeRoute::None => EscapeNote::NeedsExtension,
-            // The X11 grab of Esc failed: another app holds it.
-            EscapeRoute::Portal if state.escape_unassigned && x11 => EscapeNote::TakenByApp,
-            EscapeRoute::Portal if state.escape_unassigned => EscapeNote::NoKey,
-            EscapeRoute::KGlobalAccel if state.escape_grab.refused() => EscapeNote::Taken,
-            _ => EscapeNote::None,
+        let facts = EscapeFacts {
+            x11: hotkeys.records_keys(),
+            gnome_shell: is_gnome_shell(),
+            hotkeys_bound: hotkeys.is_open() && !hotkeys.is_paused(),
+            cancel_has_key: !hotkeys.keys(Hotkey::Cancel).is_empty(),
+            unassigned: state.escape_unassigned,
+            refused: state.escape_grab.refused(),
         };
-        drop(state);
-        self.ui.advanced.show_escape(note);
+        drop((hotkeys, state));
+        self.ui.advanced.show_escape(EscapeNote::new(route, facts));
     }
 
     /// Removes the warning after the first of two Esc presses, and forgets
@@ -2917,11 +2919,9 @@ fn load_hotkeys(x11: bool) -> Stored {
     }
 }
 
-/// GNOME stores exactly the shortcuts a session binds, so a second session
-/// for Esc would make it forget the others.
-fn is_gnome() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|desktops| desktops.split(':').any(|d| d.eq_ignore_ascii_case("GNOME")))
+/// The session runs GNOME Shell, see [`hotkeys::gnome_shell`].
+fn is_gnome_shell() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktops| hotkeys::gnome_shell(&desktops))
 }
 
 /// Connects to the desktop portals and binds the hotkeys. Binding waits for
@@ -3073,7 +3073,58 @@ async fn hear_hotkeys(app: Rc<App>, mut signals: impl futures_util::Stream<Item 
                 }
             }
             Signal::Changed(bindings) => note_keys(&app, &bindings),
+            Signal::Closed => {
+                glib::spawn_future_local(hotkeys_lost(Rc::clone(&app)));
+                return;
+            }
         }
+    }
+}
+
+/// How often the app binds the hotkeys again by itself within
+/// [`REBIND_WINDOW`] after the desktop closed their session.
+const REBIND_LIMIT: usize = 3;
+const REBIND_WINDOW: Duration = Duration::from_secs(60);
+/// Time a portal that restarts gets before the app asks it again.
+const REBIND_DELAY: Duration = Duration::from_secs(1);
+
+/// The desktop closed the hotkeys' session, or the portal restarted: binds
+/// the hotkeys again, as at the start. A desktop that keeps closing the
+/// session is asked only a few times; then the hotkeys show as failed, with
+/// the button to set them up again.
+async fn hotkeys_lost(app: Rc<App>) {
+    eprintln!("typewhisper: the desktop closed the hotkeys' session");
+    // The session is gone on the desktop's side; there is nothing to close.
+    drop(close_session(&app));
+    let again = {
+        let mut state = app.state.borrow_mut();
+        let now = Instant::now();
+        state
+            .hotkey_rebinds
+            .retain(|at| now.duration_since(*at) < REBIND_WINDOW);
+        let again = state.hotkey_rebinds.len() < REBIND_LIMIT;
+        if again {
+            state.hotkey_rebinds.push(now);
+        }
+        again
+    };
+    let list = app.hotkeys.borrow().startup_list();
+    match list {
+        Some(list) if again => {
+            glib::timeout_future(REBIND_DELAY).await;
+            // The user may have paused or set up the hotkeys meanwhile.
+            if app.state.borrow().session.is_none() && !app.hotkeys.borrow().is_paused() {
+                bind_hotkeys(app, list).await;
+            }
+        }
+        Some(_) => {
+            app.hotkeys
+                .borrow_mut()
+                .failed("the desktop keeps closing the hotkeys' session".to_owned());
+            app.refresh_hotkeys();
+        }
+        // Paused, or never set up: nothing was bound.
+        None => app.refresh_hotkeys(),
     }
 }
 
@@ -3364,6 +3415,11 @@ fn open_escape_session(app: &Rc<App>) {
                                     == Signal::Key(hotkeys::ESCAPE.into(), ShortcutEvent::Pressed)
                                 {
                                     escape_pressed(&app);
+                                } else if signal == Signal::Closed {
+                                    // The next dictation opens a new session.
+                                    app.state.borrow_mut().escape_session = None;
+                                    app.refresh_escape_note();
+                                    return;
                                 }
                             }
                         }

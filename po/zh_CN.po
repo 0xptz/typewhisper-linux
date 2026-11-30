@@ -1620,16 +1620,32 @@ msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, the Canc
 msgstr "Esc 需要 GNOME Shell 的 TypeWhisper 扩展。没有该扩展时，仍可用“取消”快捷键取消。"
 
 #: crates/typewhisper/src/pages/advanced.rs
+msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, assign a key to the Cancel hotkey in the desktop's keyboard settings to cancel."
+msgstr "Esc 需要 GNOME Shell 的 TypeWhisper 扩展。没有该扩展时，请在桌面的键盘设置中为“取消”快捷键分配一个按键以取消。"
+
+#: crates/typewhisper/src/pages/advanced.rs
 msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings; the Cancel hotkey still cancels."
 msgstr "桌面没有为用 Esc 取消分配按键。请在其键盘设置中分配一个；“取消”快捷键仍可取消。"
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings."
+msgstr "桌面没有为用 Esc 取消分配按键。请在其键盘设置中分配一个。"
 
 #: crates/typewhisper/src/pages/advanced.rs
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr "桌面键盘设置中的另一个快捷键占用了 Esc。请在那里释放 Esc 以用它取消；“取消”快捷键仍可取消。"
 
 #: crates/typewhisper/src/pages/advanced.rs
+msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it."
+msgstr "桌面键盘设置中的另一个快捷键占用了 Esc。请在那里释放 Esc 以用它取消。"
+
+#: crates/typewhisper/src/pages/advanced.rs
 msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
 msgstr "另一个应用占用了 Esc。关闭它即可用 Esc 取消；“取消”快捷键仍可取消。"
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc."
+msgstr "另一个应用占用了 Esc。关闭它即可用 Esc 取消。"
 
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"

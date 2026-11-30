@@ -1620,7 +1620,15 @@ msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, the Canc
 msgstr ""
 
 #: crates/typewhisper/src/pages/advanced.rs
+msgid "Esc needs the TypeWhisper extension for GNOME Shell. Without it, assign a key to the Cancel hotkey in the desktop's keyboard settings to cancel."
+msgstr ""
+
+#: crates/typewhisper/src/pages/advanced.rs
 msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings; the Cancel hotkey still cancels."
+msgstr ""
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "The desktop gave cancelling with Esc no key. Assign one in its keyboard settings."
 msgstr ""
 
 #: crates/typewhisper/src/pages/advanced.rs
@@ -1628,7 +1636,15 @@ msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc th
 msgstr ""
 
 #: crates/typewhisper/src/pages/advanced.rs
+msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it."
+msgstr ""
+
+#: crates/typewhisper/src/pages/advanced.rs
 msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
+msgstr ""
+
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc."
 msgstr ""
 
 #: crates/typewhisper/src/pages/dictation.rs
