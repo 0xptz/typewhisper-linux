@@ -4,6 +4,9 @@
 //! confirms or changes it in a system dialog, and later sessions bind silently.
 //! GNOME stores exactly the list a session binds and refuses a second bind in
 //! the same session, so a session binds its whole list once.
+//!
+//! X11 sessions have no such portal; there the app grabs the suggested keys
+//! itself, see [`crate::x11::Grabs`], and the keys cannot be changed.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -76,6 +79,8 @@ pub enum BindError {
     /// The user closed the desktop's dialog without adding the shortcuts.
     Cancelled,
     Portal(ashpd::Error),
+    /// The keys could not be grabbed in an X11 session.
+    X11(String),
 }
 
 impl std::fmt::Display for BindError {
@@ -83,6 +88,7 @@ impl std::fmt::Display for BindError {
         match self {
             BindError::Cancelled => f.write_str(&tr("Cancelled")),
             BindError::Portal(error) => error.fmt(f),
+            BindError::X11(error) => f.write_str(error),
         }
     }
 }
@@ -107,20 +113,48 @@ impl From<zbus::Error> for BindError {
 
 /// An open portal session with its shortcuts. The keys stay taken until
 /// [`ShortcutSession::close`] or until the app's bus connection ends.
-pub struct ShortcutSession {
-    portal: GlobalShortcuts,
-    session: Session<GlobalShortcuts>,
+pub struct ShortcutSession(Backend);
+
+enum Backend {
+    Portal {
+        portal: GlobalShortcuts,
+        session: Session<GlobalShortcuts>,
+    },
+    X11(crate::x11::Grabs),
 }
+
+/// What a session hears: from the portal, or from the X11 grabs.
+type Signals<P> = future::Either<P, std::pin::Pin<Box<async_channel::Receiver<Signal>>>>;
 
 impl ShortcutSession {
     /// Opens a session and binds `shortcuts`. The desktop shows its dialog
     /// for shortcuts it does not know yet: GNOME lists all of them again,
     /// KDE only the new ones. Returns the bound keys and the session's
-    /// signals.
+    /// signals. In an X11 session the app grabs the keys itself, without a
+    /// dialog.
     pub async fn bind(
         connection: &zbus::Connection,
         shortcuts: &[NewBinding],
-    ) -> Result<(Self, Vec<Binding>, impl Stream<Item = Signal> + use<>), BindError> {
+    ) -> Result<
+        (
+            Self,
+            Vec<Binding>,
+            Signals<impl Stream<Item = Signal> + Unpin + use<>>,
+        ),
+        BindError,
+    > {
+        if crate::x11::is_session() {
+            let shortcuts = shortcuts.to_vec();
+            let (grabs, bindings, signals) =
+                crate::x11::unblock(move || crate::x11::Grabs::bind(&shortcuts))
+                    .await
+                    .map_err(BindError::X11)?;
+            return Ok((
+                Self(Backend::X11(grabs)),
+                bindings,
+                future::Either::Right(Box::pin(signals)),
+            ));
+        }
         let portal = GlobalShortcuts::with_connection(connection.clone()).await?;
         let session = portal
             .create_session(CreateSessionOptions::default())
@@ -151,38 +185,56 @@ impl ShortcutSession {
             }
         };
         let bindings = response.shortcuts().iter().map(Binding::from).collect();
-        Ok((Self { portal, session }, bindings, signals))
+        Ok((
+            Self(Backend::Portal { portal, session }),
+            bindings,
+            future::Either::Left(Box::pin(signals)),
+        ))
     }
 
     /// The session's shortcuts and their keys as the desktop has them now.
     pub async fn list(&self) -> ashpd::Result<Vec<Binding>> {
-        let response = self
-            .portal
-            .list_shortcuts(&self.session, ListShortcutsOptions::default())
+        let (portal, session) = match &self.0 {
+            Backend::Portal { portal, session } => (portal, session),
+            Backend::X11(grabs) => return Ok(grabs.bindings()),
+        };
+        let response = portal
+            .list_shortcuts(session, ListShortcutsOptions::default())
             .await?
             .response()?;
         Ok(response.shortcuts().iter().map(Binding::from).collect())
     }
 
-    /// The desktop can show its settings for the session's shortcuts.
+    /// The desktop can show its settings for the session's shortcuts. X11
+    /// desktops have none for the app's grabs.
     pub fn can_configure(&self) -> bool {
-        self.portal.version() >= 2
+        match &self.0 {
+            Backend::Portal { portal, .. } => portal.version() >= 2,
+            Backend::X11(_) => false,
+        }
     }
 
     /// Shows the desktop's settings for the session's shortcuts: a dialog on
     /// GNOME, System Settings on KDE. `token` lets the window take the focus.
     /// Changes come as [`Signal::Changed`].
     pub async fn configure(&self, token: Option<String>) -> ashpd::Result<()> {
+        let Backend::Portal { portal, session } = &self.0 else {
+            return Ok(());
+        };
         let options =
             ConfigureShortcutsOptions::default().set_activation_token(token.map(Into::into));
-        self.portal
-            .configure_shortcuts(&self.session, None, options)
-            .await
+        portal.configure_shortcuts(session, None, options).await
     }
 
     /// Frees the session's keys at once.
     pub async fn close(&self) -> ashpd::Result<()> {
-        self.session.close().await
+        match &self.0 {
+            Backend::Portal { session, .. } => session.close().await,
+            Backend::X11(grabs) => {
+                grabs.close();
+                Ok(())
+            }
+        }
     }
 }
 

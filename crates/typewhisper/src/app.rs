@@ -2489,7 +2489,7 @@ async fn bind_hotkeys(app: Rc<App>, list: Vec<Hotkey>) {
                 Some(fallback) => list = fallback,
                 None => break,
             },
-            Err(BindError::Portal(error)) => {
+            Err(error @ (BindError::Portal(_) | BindError::X11(_))) => {
                 app.hotkeys.borrow_mut().failed(error.to_string());
                 break;
             }
