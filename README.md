@@ -171,6 +171,9 @@ the file in place and keep the path. The entry has no `TryExec`: the KDE
 portal keeps the keys of a file it rewrites, so the Flatpak's entry would
 inherit it and stop starting once the AppImage was gone. A login entry that
 is a link, as GNU Stow makes, stays a link; the file it points at changes.
+When that file cannot be written, as with home-manager's links into the Nix
+store, turning Launch at Login on replaces the link with a file, and starts
+leave such a link alone.
 
 Flatpak:
 

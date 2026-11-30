@@ -26,7 +26,14 @@
 //! instead, and the next start repairs it.
 //!
 //! The file is written in place of a link's target, so that an autostart
-//! folder kept by GNU Stow or a dotfiles repository keeps its link.
+//! folder kept by GNU Stow or a dotfiles repository keeps its link. When
+//! the target's folder cannot be written, such as a Nix store path that
+//! home-manager links in, turning Launch at Login on replaces the link by
+//! the file; the repair at start leaves such a link alone.
+//!
+//! `enable`, `disable` and `follow` hold a `flock` on the autostart folder,
+//! so a second start that repairs the file cannot write back a file the
+//! running app just removed.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -112,7 +119,41 @@ impl AutostartFile {
         if let Some(folder) = self.path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        crate::files::write_private(&self.written_path(), entry(program).as_bytes())
+        let _lock = self.lock()?;
+        let text = entry(program);
+        let written = self.written_path();
+        match crate::files::write_private(&written, text.as_bytes()) {
+            // A link into a folder the user cannot write, such as a Nix
+            // store path from home-manager or a file under /etc/xdg that
+            // the user linked in: the user asked for the switch, so the
+            // file takes the link's place.
+            Err(error)
+                if written != self.path
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+            {
+                crate::files::write_private(&self.path, text.as_bytes())
+            }
+            written => written,
+        }
+    }
+
+    /// Holds an advisory lock on the autostart folder until the returned
+    /// file is dropped, so that `enable`, `disable` and `follow` of two
+    /// TypeWhisper processes take turns: a start that retargets the file
+    /// cannot write back a file that the running app removed a moment
+    /// before. The desktop's own settings do not take the lock. Fails with
+    /// `NotFound` when the folder is not there.
+    fn lock(&self) -> io::Result<std::fs::File> {
+        let folder = self
+            .path
+            .parent()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no autostart folder"))?;
+        let folder = std::fs::File::open(folder)?;
+        folder.lock()?;
+        Ok(folder)
     }
 
     /// The file to write: the target of a link, so that the link stays, or
@@ -133,7 +174,18 @@ impl AutostartFile {
     /// `Exec` line and the marker change, so a file the desktop turned off
     /// stays off. A file that is missing is not created, and one that is not
     /// the app's own stays as it is.
+    ///
+    /// Like [`enable`](Self::enable) it writes to the target of a link, but
+    /// it never replaces a link: the user did not ask for a change, and a
+    /// link that a dotfiles manager such as home-manager owns would stop its
+    /// next run. A link into a folder the user cannot write then gives an
+    /// error.
     pub fn follow(&self, program: &Path) -> io::Result<Follow> {
+        let _lock = match self.lock() {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Follow::NoFile),
+            Err(error) => return Err(error),
+        };
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Follow::NoFile),
@@ -169,6 +221,11 @@ impl AutostartFile {
 
     /// Removes the file. One that is not there is fine.
     pub fn disable(&self) -> io::Result<()> {
+        let _lock = match self.lock() {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
         match std::fs::remove_file(&self.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
@@ -888,6 +945,70 @@ mod tests {
         std::fs::remove_file(&repository).unwrap();
         scratch.file().enable(&program).unwrap();
         assert!(scratch.file().path.is_file());
+    }
+
+    #[test]
+    fn replaces_a_link_into_a_folder_it_cannot_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("store");
+        let program = scratch.program("typewhisper", false);
+        let gone = scratch.0.join("gone");
+        let store = scratch.0.join("store");
+        std::fs::create_dir(&store).unwrap();
+        let target = store.join("hm.desktop");
+        let text = entry(gone.to_str().unwrap());
+        std::fs::write(&target, &text).unwrap();
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::os::unix::fs::symlink(&target, &scratch.file().path).unwrap();
+        let writable = std::fs::File::create(store.join("probe")).is_ok();
+        // The repair at start leaves the link alone.
+        let followed = scratch.file().follow(&program);
+        let linked = std::fs::symlink_metadata(&scratch.file().path).unwrap();
+        // Turning the switch on replaces the link by the file.
+        let enabled = scratch.file().enable(&program);
+        std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if writable {
+            // Root writes anyway.
+            return;
+        }
+        assert!(followed.is_err());
+        assert!(linked.file_type().is_symlink());
+        enabled.unwrap();
+        assert!(
+            std::fs::symlink_metadata(&scratch.file().path)
+                .unwrap()
+                .is_file()
+        );
+        assert_eq!(scratch.read(), entry(program.to_str().unwrap()));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    }
+
+    #[test]
+    fn follow_does_not_bring_back_a_removed_file() {
+        let scratch = Scratch::new("lock");
+        let program = scratch.program("TypeWhisper-0.2.0.AppImage", true);
+        scratch
+            .file()
+            .enable(&scratch.0.join("TypeWhisper-0.1.0.AppImage"))
+            .unwrap();
+        // The running app holds the lock while it removes the file; a start
+        // that repairs the file waits for it and then finds no file.
+        let lock = scratch.file().lock().unwrap();
+        let path = scratch.file().path.clone();
+        let started = std::thread::spawn({
+            let program = program.clone();
+            move || AutostartFile::at(path).follow(&program).unwrap()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(!started.is_finished());
+        std::fs::remove_file(&scratch.file().path).unwrap();
+        drop(lock);
+        assert_eq!(started.join().unwrap(), Follow::NoFile);
+        assert!(!scratch.file().path.exists());
+        // No folder: nothing to lock, nothing to do.
+        let none = AutostartFile::at(scratch.0.join("missing").join("x.desktop"));
+        assert_eq!(none.follow(&program).unwrap(), Follow::NoFile);
+        none.disable().unwrap();
     }
 
     #[test]
