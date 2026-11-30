@@ -155,6 +155,16 @@ msgstr "Usa Ctrl, Alt o Super con esta tecla. Las teclas de función, Insert, Pa
 msgid "This combination is reserved."
 msgstr "Esta combinación está reservada."
 
+#. Leave {error} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "There is no folder for the settings file: {error}"
+msgstr "No hay ninguna carpeta para el archivo de ajustes: {error}"
+
+#. Leave {error} and {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} could not be read ({error}), so it is not replaced."
+msgstr "No se pudo leer {file} ({error}), así que no se reemplaza."
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs crates/typewhisper/src/catalog/job.rs
 msgid "Cancelled"
 msgstr "Cancelado"
@@ -648,6 +658,16 @@ msgstr "Servidores con la API de OpenAI, como LM Studio, Ollama, vLLM o un servi
 #: crates/typewhisper/src/app.rs
 msgid "The keyring could not be read: {error}"
 msgstr "No se pudo leer el depósito de claves: {error}"
+
+#. Leave {file} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings."
+msgstr "No se pudo leer tu archivo de ajustes y se ha apartado como {file}. TypeWhisper se ha iniciado con los ajustes predeterminados."
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read."
+msgstr "No se pudo leer tu archivo de ajustes ({error}). TypeWhisper usa los ajustes predeterminados y no guarda cambios hasta que se pueda leer el archivo."
 
 #. Leave {keys} as it is.
 #: crates/typewhisper/src/app.rs
