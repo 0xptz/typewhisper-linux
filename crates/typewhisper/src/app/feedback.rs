@@ -67,10 +67,12 @@ impl Owner {
 
 impl Feedback {
     /// Also restores what a run that ended while ducked left lowered.
+    /// Without a state folder there is no journal, and nothing is lowered.
     pub(super) fn new() -> Self {
         let journal = tw_platform::state_dir()
             .map(|dir| dir.join(ducking::JOURNAL))
-            .unwrap_or_else(|_| ducking::JOURNAL.into());
+            .inspect_err(|error| eprintln!("typewhisper: the ducking journal: {error}"))
+            .ok();
         Self {
             library: Library::new(),
             preview: None,
