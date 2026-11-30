@@ -652,6 +652,28 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
             }
         }
     ));
+    // GApplication catches no signal, so `kill`, Ctrl+C in a terminal or the
+    // end of the session would skip the cleanup above and leave volumes
+    // ducked, players paused and the clipboard to vanish. SIGKILL cannot be
+    // caught.
+    const SIGHUP: i32 = 1;
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    for signal in [SIGTERM, SIGINT, SIGHUP] {
+        glib_unix::unix_signal_add_local(
+            signal,
+            glib::clone!(
+                #[weak]
+                application,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    application.quit();
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+    }
     if let Some(connection) = application.dbus_connection() {
         glib::spawn_future_local(start_kwin_script(Rc::clone(&app), connection));
     }
