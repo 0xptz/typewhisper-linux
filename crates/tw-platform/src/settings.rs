@@ -129,6 +129,20 @@ pub fn plugin_key(plugin_id: &str, name: &str) -> String {
     format!("plugin.{plugin_id}.{name}")
 }
 
+/// Whether a plugin runs, `plugin.<plugin ID>.enabled`, as on macOS. Missing
+/// means on: plugins were always on before there was a switch, and add-ons
+/// and packages were installed on purpose.
+pub const PLUGIN_ENABLED: &str = "enabled";
+
+/// The plugin settings the app keeps about a plugin rather than the plugin
+/// itself, in the macOS app's names. They are not handed to the plugin.
+pub const HOST_PLUGIN_SETTINGS: &[&str] = &[
+    PLUGIN_ENABLED,
+    "disabledTranscriptionEngineIds",
+    "knownProviderIds",
+    "knownTranscriptionModelIds",
+];
+
 pub struct Settings {
     path: PathBuf,
     values: Map<String, Value>,
@@ -196,19 +210,29 @@ impl Settings {
 
     /// The settings of one plugin by name, as the plugin gets them. Names with
     /// a dot are left out: they belong to a plugin whose ID starts with this one.
+    /// So are those the app keeps, [`HOST_PLUGIN_SETTINGS`].
     pub fn plugin_values(&self, plugin_id: &str) -> Map<String, Value> {
         let prefix = plugin_key(plugin_id, "");
         self.values
             .iter()
             .filter_map(|(key, value)| {
                 let name = key.strip_prefix(&prefix)?;
-                (!name.is_empty() && !name.contains('.')).then(|| (name.to_owned(), value.clone()))
+                let own = !name.is_empty()
+                    && !name.contains('.')
+                    && !HOST_PLUGIN_SETTINGS.contains(&name);
+                own.then(|| (name.to_owned(), value.clone()))
             })
             .collect()
     }
 
+    /// Whether the plugin with this ID is switched on, see [`PLUGIN_ENABLED`].
+    pub fn plugin_enabled(&self, plugin_id: &str) -> bool {
+        self.bool(&plugin_key(plugin_id, PLUGIN_ENABLED), true)
+    }
+
     /// Changes one setting of a plugin and writes the file right away. `Null`
-    /// removes it.
+    /// removes it. If the file cannot be written, the setting keeps its value,
+    /// so that a later write does not save the change after all.
     pub fn set_plugin_value(
         &mut self,
         plugin_id: &str,
@@ -216,12 +240,19 @@ impl Settings {
         value: Value,
     ) -> std::io::Result<()> {
         let key = plugin_key(plugin_id, name);
-        if value.is_null() {
-            self.values.remove(&key);
+        let previous = if value.is_null() {
+            self.values.remove(&key)
         } else {
-            self.values.insert(key, value);
+            self.values.insert(key.clone(), value)
+        };
+        let saved = self.save();
+        if saved.is_err() {
+            match previous {
+                Some(previous) => self.values.insert(key, previous),
+                None => self.values.remove(&key),
+            };
         }
-        self.save()
+        saved
     }
 
     /// Changes one value and writes the file right away.
@@ -384,6 +415,58 @@ mod tests {
             Settings::load_from(path)
                 .plugin_values("com.typewhisper.groq")
                 .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keeps_the_apps_own_plugin_settings_from_the_plugin() {
+        let dir = std::env::temp_dir().join(format!("tw-settings-enabled-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"plugin.com.typewhisper.groq.knownProviderIds": ["groq"], "plugin.com.typewhisper.groq.selectedModel": "x"}"#,
+        )
+        .unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        assert!(settings.plugin_enabled("com.typewhisper.groq"));
+        settings
+            .set_plugin_value("com.typewhisper.groq", PLUGIN_ENABLED, false.into())
+            .unwrap();
+        let again = Settings::load_from(path.clone());
+        assert!(!again.plugin_enabled("com.typewhisper.groq"));
+        assert!(again.plugin_enabled("com.typewhisper.parakeet"));
+        let values = again.plugin_values("com.typewhisper.groq");
+        assert_eq!(values.keys().collect::<Vec<_>>(), ["selectedModel"]);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"plugin.com.typewhisper.groq.enabled\": false"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn keeps_a_plugin_setting_that_could_not_be_written() {
+        let dir = std::env::temp_dir().join(format!("tw-settings-unsaved-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file where the settings' folder should be, which fails even for root.
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "").unwrap();
+        let mut settings = Settings::load_from(blocker.join("settings.json"));
+        settings.values.insert(
+            plugin_key("com.typewhisper.groq", "selectedModel"),
+            "a".into(),
+        );
+
+        let off = settings.set_plugin_value("com.typewhisper.groq", PLUGIN_ENABLED, false.into());
+        assert!(off.is_err());
+        assert!(settings.plugin_enabled("com.typewhisper.groq"));
+        let removed =
+            settings.set_plugin_value("com.typewhisper.groq", "selectedModel", Value::Null);
+        assert!(removed.is_err());
+        assert_eq!(
+            settings.plugin_values("com.typewhisper.groq")["selectedModel"],
+            "a"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
