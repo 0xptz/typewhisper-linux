@@ -17,6 +17,8 @@
 //!   paste, as the portal and data-control paths do. It reads INCR transfers
 //!   too, and leaves out the copies a toolkit encodes from an image it also
 //!   offers as `image/png` (see [`crate::insert::read_order`]).
+//! - [`hand_off`] asks the desktop's clipboard manager to take over what the
+//!   app offers before it quits (SAVE_TARGETS), so that it outlives the app.
 //! - [`press_paste`] presses Ctrl+V or Ctrl+Shift+V through XTEST.
 //! - [`Grabs`] grabs the hotkeys' keys, follows changes of the keymap and
 //!   reports their presses and releases.
@@ -493,6 +495,9 @@ struct Offer {
     generation: u64,
     /// When the app took the clipboard; zero while it does not own it.
     since: u32,
+    /// The dictation of a paste whose previous content comes back right
+    /// after it: not handed to the clipboard manager when the app quits.
+    transient: bool,
 }
 
 /// The connection that owns the clipboard for the app, and the thread that
@@ -685,7 +690,12 @@ impl Server {
     /// Takes the clipboard with `items` on offer, but with `replacing` only
     /// while the offer of that number still stands. Returns the new offer's
     /// number, or `None` when another app took the clipboard meanwhile.
-    fn take(&self, items: Vec<Item>, replacing: Option<u64>) -> Result<Option<u64>, String> {
+    fn take(
+        &self,
+        items: Vec<Item>,
+        replacing: Option<u64>,
+        transient: bool,
+    ) -> Result<Option<u64>, String> {
         let time = self.now()?;
         let generation = {
             let mut offer = lock(&self.offer);
@@ -695,6 +705,7 @@ impl Server {
                 return Ok(None);
             }
             offer.items = items;
+            offer.transient = transient;
             offer.generation += 1;
             offer.since = time;
             offer.generation
@@ -941,14 +952,28 @@ fn incr_threshold(connection: &RustConnection) -> usize {
     max_property_bytes(connection).min(INCR_CHUNK)
 }
 
-/// Owns the clipboard with `text` on offer, with `sensitive` marked so that
-/// clipboard histories do not keep it. Returns the offer's number for
+/// How long text the app offers is meant to stay on the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stay {
+    /// Copied text: it stays, and clipboard histories may keep it.
+    Kept,
+    /// A dictation with "Preserve clipboard content" on whose previous
+    /// content could not be read: it stays, but marked for clipboard
+    /// histories not to keep it.
+    Marked,
+    /// A dictation that is on the clipboard only for the paste, before the
+    /// previous content comes back: marked, and not handed to the clipboard
+    /// manager when the app quits meanwhile (see [`hand_off`]).
+    Transient,
+}
+
+/// Owns the clipboard with `text` on offer. Returns the offer's number for
 /// [`still_offered`].
-pub fn offer(text: &str, sensitive: bool) -> Result<u64, String> {
+pub fn offer(text: &str, stay: Stay) -> Result<u64, String> {
     let server = server()?;
-    let items = text_items(&server, text, sensitive);
+    let items = text_items(&server, text, stay != Stay::Kept);
     server
-        .take(items, None)?
+        .take(items, None, stay == Stay::Transient)?
         .ok_or_else(|| "another app keeps the clipboard".into())
 }
 
@@ -1004,7 +1029,7 @@ pub fn restore(saved: Snapshot, generation: u64) -> Result<(), String> {
         server.connection.flush().map_err(failed)?;
         return Ok(());
     }
-    server.take(saved, Some(generation)).map(drop)
+    server.take(saved, Some(generation), false).map(drop)
 }
 
 /// What reading one target of a selection gave.
@@ -1293,6 +1318,123 @@ fn read_clipboard(limit: u64, idle: Duration, total: Duration) -> Option<Snapsho
     // In the order the owner offered them.
     items.sort_by_key(|&(index, _)| index);
     Some(items.into_iter().map(|(_, item)| item).collect())
+}
+
+/// How long quitting waits for the clipboard manager to take the clipboard
+/// over. Qt waits 5 s; csd-clipboard takes well under a second for 32 MB.
+pub const HAND_OFF_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What became of the app's clipboard content at [`hand_off`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandOff {
+    /// The app does not own the clipboard.
+    NotOwner,
+    /// No clipboard manager runs; the content goes with the app.
+    NoManager,
+    /// The dictation of a paste that was to be replaced by the previous
+    /// content again; it goes with the app, and the clipboard ends up empty.
+    Transient,
+    /// The clipboard manager has the content and owns the clipboard.
+    Saved,
+    /// The clipboard manager turned the request down.
+    Refused,
+    TimedOut,
+    Failed(String),
+}
+
+/// Before the app quits: asks the desktop's clipboard manager to take over
+/// what the app offers on the clipboard, as GTK and Qt apps do (freedesktop
+/// clipboard manager specification), so that it outlives the app. Blocks up
+/// to `timeout`, while the app's clipboard thread serves the manager. Does
+/// nothing when the app never owned the clipboard, so also outside X11.
+pub fn hand_off(timeout: Duration) -> HandOff {
+    hand_off_to("CLIPBOARD_MANAGER", timeout)
+}
+
+/// [`hand_off`] to the owner of the selection `manager`.
+fn hand_off_to(manager: &str, timeout: Duration) -> HandOff {
+    let until = Instant::now() + timeout;
+    // Never starts a server: without one, the app owns nothing.
+    let Some(server) = lock(&SERVER).clone() else {
+        return HandOff::NotOwner;
+    };
+    let (targets, transient) = {
+        let offer = lock(&server.offer);
+        if offer.since == 0 {
+            return HandOff::NotOwner;
+        }
+        let targets: Vec<Atom> = offer.items.iter().map(|item| item.target).collect();
+        (targets, offer.transient)
+    };
+    let owner = server
+        .connection
+        .get_selection_owner(server.atoms.clipboard)
+        .map_err(failed)
+        .and_then(|cookie| cookie.reply().map_err(failed));
+    match owner {
+        Ok(owner) if owner.owner == server.window => {}
+        Ok(_) => return HandOff::NotOwner,
+        Err(error) => return HandOff::Failed(error),
+    }
+    if transient {
+        return HandOff::Transient;
+    }
+    ask_manager(&server, manager, &targets, until).unwrap_or_else(HandOff::Failed)
+}
+
+/// Sends the clipboard manager SAVE_TARGETS for `targets` and waits for its
+/// answer, which it gives once it has fetched them (through MULTIPLE).
+fn ask_manager(
+    server: &Server,
+    manager: &str,
+    targets: &[Atom],
+    until: Instant,
+) -> Result<HandOff, String> {
+    let (connection, root) = connect()?;
+    let [manager, save_targets, property] =
+        intern_all(&connection, [manager, "SAVE_TARGETS", "TYPEWHISPER_SAVE"])?;
+    let owner = connection
+        .get_selection_owner(manager)
+        .map_err(failed)?
+        .reply()
+        .map_err(failed)?
+        .owner;
+    if owner == NONE {
+        return Ok(HandOff::NoManager);
+    }
+    let window = hidden_window(&connection, root)?;
+    connection
+        .change_property32(PropMode::REPLACE, window, property, AtomEnum::ATOM, targets)
+        .map_err(failed)?;
+    // A real time at or after the offer's, which the manager passes on to
+    // its MULTIPLE request.
+    let time = server.now()?;
+    connection
+        .convert_selection(window, manager, save_targets, property, time)
+        .map_err(failed)?;
+    connection.flush().map_err(failed)?;
+    let result = loop {
+        match next_event(&connection, until)? {
+            Some(Event::SelectionNotify(notify))
+                if notify.requestor == window
+                    && notify.selection == manager
+                    && notify.target == save_targets =>
+            {
+                break if notify.property == NONE {
+                    HandOff::Refused
+                } else {
+                    HandOff::Saved
+                };
+            }
+            Some(_) => {}
+            None => break HandOff::TimedOut,
+        }
+    };
+    // Only now: csd-clipboard drops what it fetched when the requestor's
+    // window goes away before its answer.
+    let _ = connection.destroy_window(window);
+    let _ = connection.flush();
+    Ok(result)
 }
 
 /// The names of `atoms`, with one round trip for all; empty for an unknown one.
@@ -2315,7 +2457,8 @@ mod tests {
                 .unwrap();
             server.connection.flush().unwrap();
         } else {
-            server.take(before, None).unwrap();
+            server.take(before, None, false).unwrap();
+            let _ = hand_off(Duration::from_secs(5));
         }
     }
 
@@ -2344,7 +2487,7 @@ mod tests {
             format: 8,
             data: Arc::clone(&image),
         });
-        server.take(items, None).unwrap();
+        server.take(items, None, false).unwrap();
         (server, image)
     }
 
@@ -2356,7 +2499,7 @@ mod tests {
     #[ignore = "needs an X11 display"]
     fn offers_reads_back_and_restores_the_clipboard() {
         let before = before();
-        let generation = offer("Grüße 🎙", false).unwrap();
+        let generation = offer("Grüße 🎙", Stay::Kept).unwrap();
         // Through the X server, not the shortcut for the app's own offer.
         let mine = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
         assert_eq!(snapshot(1 << 20, IDLE, TOTAL).as_ref(), Some(&mine));
@@ -2390,12 +2533,182 @@ mod tests {
     #[ignore = "needs an X11 display"]
     fn marks_a_dictation_sensitive() {
         let before = before();
-        offer("x", true).unwrap();
+        offer("x", Stay::Transient).unwrap();
         let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
         let (connection, _) = connect().unwrap();
         let [hint] = intern_all(&connection, [PASSWORD_HINT]).unwrap();
         let item = read.iter().find(|item| item.target == hint).unwrap();
         assert_eq!((item.type_, &*item.data), (hint, &b"secret"[..]));
+        // Quitting during the paste does not hand the dictation on.
+        assert_eq!(hand_off(Duration::from_secs(5)), HandOff::Transient);
+        offer("x", Stay::Marked).unwrap();
+        let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        assert!(read.iter().any(|item| item.target == hint));
+        put_back(before);
+    }
+
+    /// A clipboard manager on the selection `name`, as csd-clipboard works:
+    /// on SAVE_TARGETS it fetches the listed targets through MULTIPLE and
+    /// only then answers. It does not take the clipboard. Returns what it got.
+    fn fake_manager(name: &'static str) -> std::thread::JoinHandle<Vec<(Atom, Vec<u8>)>> {
+        let (ready, started) = std::sync::mpsc::channel();
+        let manager = std::thread::spawn(move || {
+            let (connection, root) = connect().unwrap();
+            let atoms = Atoms::intern(&connection).unwrap();
+            let window = hidden_window(&connection, root).unwrap();
+            let [selection, pairs] =
+                intern_all(&connection, [name, "TYPEWHISPER_TEST_PAIRS"]).unwrap();
+            connection
+                .set_selection_owner(window, selection, CURRENT_TIME)
+                .unwrap();
+            connection.flush().unwrap();
+            ready.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            let request = loop {
+                match next_event(&connection, until).unwrap() {
+                    Some(Event::SelectionRequest(request))
+                        if request.target == atoms.save_targets =>
+                    {
+                        break request;
+                    }
+                    Some(_) => {}
+                    None => panic!("no SAVE_TARGETS"),
+                }
+            };
+            let listed = connection
+                .get_property(
+                    true,
+                    request.requestor,
+                    request.property,
+                    AtomEnum::ATOM,
+                    0,
+                    1024,
+                )
+                .unwrap()
+                .reply()
+                .unwrap();
+            let targets: Vec<Atom> = listed.value32().unwrap().collect();
+            let asked: Vec<Atom> = targets.iter().flat_map(|&t| [t, t]).collect();
+            connection
+                .change_property32(PropMode::REPLACE, window, pairs, atoms.atom_pair, &asked)
+                .unwrap();
+            connection
+                .convert_selection(window, atoms.clipboard, atoms.multiple, pairs, request.time)
+                .unwrap();
+            connection.flush().unwrap();
+            loop {
+                match next_event(&connection, until).unwrap() {
+                    Some(Event::SelectionNotify(notify)) if notify.target == atoms.multiple => {
+                        assert_eq!(notify.property, pairs);
+                        break;
+                    }
+                    Some(_) => {}
+                    None => panic!("no answer to MULTIPLE"),
+                }
+            }
+            let answered = connection
+                .get_property(true, window, pairs, atoms.atom_pair, 0, 1024)
+                .unwrap()
+                .reply()
+                .unwrap();
+            let answered: Vec<u32> = answered.value32().unwrap().collect();
+            let mut got = Vec::new();
+            for (target, property) in atom_pairs(&answered) {
+                assert_ne!(property, NONE);
+                let read = read_reply(
+                    &connection,
+                    window,
+                    property,
+                    &atoms,
+                    64 << 20,
+                    Duration::from_secs(1),
+                    until,
+                );
+                let Read::Data { data, .. } = read else {
+                    panic!("{target} not read: {read:?}");
+                };
+                got.push((target, data));
+            }
+            let notify = SelectionNotifyEvent {
+                response_type: xproto::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: request.time,
+                requestor: request.requestor,
+                selection: request.selection,
+                target: request.target,
+                property: request.property,
+            };
+            connection
+                .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                .unwrap();
+            connection.flush().unwrap();
+            got
+        });
+        started.recv().unwrap();
+        manager
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn hands_off_to_a_clipboard_manager() {
+        let before = before();
+        let (server, image) = offer_image(3 << 20);
+        let manager = fake_manager("TYPEWHISPER_TEST_MANAGER");
+        assert_eq!(
+            hand_off_to("TYPEWHISPER_TEST_MANAGER", Duration::from_secs(5)),
+            HandOff::Saved
+        );
+        let got = manager.join().unwrap();
+        let png = intern(&server.connection, PNG_NAME).unwrap();
+        let offered = lock(&server.offer).items.clone();
+        assert_eq!(got.len(), offered.len());
+        for item in &offered {
+            let (_, data) = got.iter().find(|(t, _)| *t == item.target).unwrap();
+            assert_eq!(&data[..], &*item.data);
+        }
+        assert!(got.iter().any(|(t, data)| *t == png && data[..] == *image));
+        assert_eq!(
+            hand_off_to("TYPEWHISPER_TEST_NO_MANAGER", Duration::from_secs(1)),
+            HandOff::NoManager
+        );
+        put_back(before);
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn hands_off_to_the_session_clipboard_manager() {
+        let (connection, _) = connect().unwrap();
+        let [manager] = intern_all(&connection, ["CLIPBOARD_MANAGER"]).unwrap();
+        let owner = connection
+            .get_selection_owner(manager)
+            .unwrap()
+            .reply()
+            .unwrap();
+        if owner.owner == NONE {
+            eprintln!("skipped: no clipboard manager runs in this session");
+            return;
+        }
+        let before = before();
+        let (server, image) = offer_image(3 << 20);
+        assert_eq!(hand_off(Duration::from_secs(5)), HandOff::Saved);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let clipboard_owner = || {
+            connection
+                .get_selection_owner(server.atoms.clipboard)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .owner
+        };
+        while clipboard_owner() == server.window && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        assert_ne!(clipboard_owner(), server.window, "the manager took over");
+        assert_eq!(hand_off(Duration::from_secs(1)), HandOff::NotOwner);
+        let read = read_clipboard(64 << 20, IDLE, Duration::from_secs(5)).unwrap();
+        let png = intern(&connection, PNG_NAME).unwrap();
+        let item = read.iter().find(|item| item.target == png).unwrap();
+        assert_eq!(item.data, image);
         put_back(before);
     }
 
