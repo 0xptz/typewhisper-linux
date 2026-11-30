@@ -55,6 +55,106 @@ msgstr ""
 msgid "TypeWhisper may not use the clipboard. Allow clipboard access in the desktop's dialog."
 msgstr ""
 
+#: crates/tw-platform/src/keys.rs
+msgid "Space"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Up"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Page Down"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Play/Pause"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Pause Media"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Stop Media"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Previous Track"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Next Track"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mute"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Down"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Volume Up"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Microphone Mute"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Media"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Back"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Forward"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Refresh"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Search"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Home Page"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Mail"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Favorites"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Calculator"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Tools"
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "This key can't be used in a shortcut. Choose another key."
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "Use Ctrl, Alt or Super with this key. Function keys, Insert, Pause and media keys also work alone."
+msgstr ""
+
+#: crates/tw-platform/src/keys.rs
+msgid "This combination is reserved."
+msgstr ""
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs crates/typewhisper/src/catalog/job.rs
 msgid "Cancelled"
 msgstr ""
@@ -511,7 +611,7 @@ msgstr ""
 msgid "Disable {plugin}?"
 msgstr ""
 
-#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/server_profiles.rs
+#: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/key_recorder.rs crates/typewhisper/src/pages/job.rs crates/typewhisper/src/server_profiles.rs
 msgid "Cancel"
 msgstr ""
 
@@ -547,6 +647,16 @@ msgstr ""
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
 msgid "The keyring could not be read: {error}"
+msgstr ""
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "{keys} is taken by another app."
+msgstr ""
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Shortcut moved from {action}."
 msgstr ""
 
 #. Leave {add_on} as it is.
@@ -873,6 +983,23 @@ msgstr ""
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr ""
 
+#: crates/typewhisper/src/hotkeys.rs
+msgid "No key assigned. Record one on the Hotkeys page."
+msgstr ""
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Hotkey taken"
+msgstr ""
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app uses {keys}. Close it and try again, or choose another shortcut on the Hotkeys page."
+msgstr ""
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/hotkeys.rs
+msgid "Try Again"
+msgstr ""
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -892,6 +1019,18 @@ msgstr ""
 
 #: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/server_profiles.rs
 msgid "Not set up"
+msgstr ""
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Taken by another app"
+msgstr ""
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Not in this keyboard layout"
+msgstr ""
+
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Could not be set"
 msgstr ""
 
 #: crates/typewhisper/src/hotkeys.rs
@@ -916,6 +1055,32 @@ msgstr ""
 
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Press Esc again to cancel transcription"
+msgstr ""
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press the new shortcut for {action}"
+msgstr ""
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel or Backspace to remove the shortcut."
+msgstr ""
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Press Esc to cancel."
+msgstr ""
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Remove Shortcut"
+msgstr ""
+
+#: crates/typewhisper/src/key_recorder.rs
+msgid "Checking…"
+msgstr ""
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/key_recorder.rs
+msgid "{keys} is taken by another app. Choose another shortcut."
 msgstr ""
 
 #: crates/typewhisper/src/kglobalaccel.rs
@@ -1437,6 +1602,10 @@ msgstr ""
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr ""
 
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
+msgstr ""
+
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"
 msgstr ""
@@ -1539,10 +1708,6 @@ msgstr ""
 
 #: crates/typewhisper/src/pages/dictation.rs crates/typewhisper/src/pages/discover.rs
 msgid "Restart"
-msgstr ""
-
-#: crates/typewhisper/src/pages/dictation.rs
-msgid "Try Again"
 msgstr ""
 
 #: crates/typewhisper/src/pages/discover.rs crates/typewhisper/src/server_profiles.rs
@@ -1723,6 +1888,28 @@ msgid "Last Transcription"
 msgstr ""
 
 #: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record Shortcut"
+msgstr ""
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Add Shortcut"
+msgstr ""
+
+#. Leave {action} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Record shortcut for {action}"
+msgstr ""
+
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Current shortcut: {keys}. Click to change."
+msgstr ""
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Clear shortcut"
+msgstr ""
+
+#: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Change…"
 msgstr ""
 
@@ -1736,6 +1923,10 @@ msgstr ""
 
 #: crates/typewhisper/src/pages/hotkeys.rs
 msgid "Recent Transcriptions"
+msgstr ""
+
+#: crates/typewhisper/src/pages/hotkeys.rs
+msgid "Click a shortcut to change it. The app takes the keys itself, as this desktop has no settings for them."
 msgstr ""
 
 #. Leave {plugin} as it is.

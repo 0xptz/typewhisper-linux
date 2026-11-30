@@ -26,7 +26,8 @@ use tw_platform::insert::{KeyInput, Paste, PasteKeys, TextInserter};
 use tw_platform::secrets::{SecretError, SecretStore};
 use tw_platform::settings::{self, Settings};
 use tw_platform::shortcuts::{
-    BindError, Command, PressInterpreter, ShortcutEvent, ShortcutSession, Signal,
+    self as shortcuts, BindError, Command, KeyProblem, PressInterpreter, ShortcutEvent,
+    ShortcutSession, Signal,
 };
 use tw_platform::sound::{self, Clip};
 use tw_platform::zbus;
@@ -43,8 +44,9 @@ use crate::formatting;
 use crate::hotkeys::{
     self, Action as Hotkey, CancelTarget, CancellationBehavior, EscapeConfirmation, EscapeGrab,
     EscapeMeans, EscapeOutcome, EscapeRoute, GrabStep, Hotkeys, Notice, PasteOnRelease, Runs,
-    Stored,
+    Stored, Triggers,
 };
+use crate::key_recorder;
 use crate::kglobalaccel::KGlobalAccel;
 use crate::kwin_script;
 use crate::languages::{self, LanguageSelection, Task};
@@ -252,6 +254,9 @@ struct App {
     hotkeys: RefCell<Hotkeys>,
     /// "Change…" waits for the desktop's settings to open.
     configuring: Cell<bool>,
+    /// The key recorder is open, in an X11 session; the hotkeys' presses
+    /// are ignored meanwhile.
+    recording_key: Cell<bool>,
     /// What the user does with the tray icon, for `handle_tray`.
     tray_events: async_channel::Sender<tray::Event>,
     /// The recovery recordings, and the file of the recording that runs.
@@ -380,9 +385,13 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     let (setup_inputs, inputs) = async_channel::unbounded();
     let (tray_events, tray_inputs) = async_channel::unbounded();
     let settings = Settings::load();
+    // In an X11 session the user records the keys, which are settings.
+    let triggers = shortcuts::records_keys()
+        .then(|| hotkeys::triggers_from_value(settings.value(settings::X11_HOTKEY_TRIGGERS)));
     let hotkeys = Hotkeys::new(
-        load_hotkeys(),
+        load_hotkeys(triggers.is_some()),
         settings.bool(settings::DICTATION_HOTKEYS_PAUSED, false),
+        triggers,
     );
     let recovery = tw_platform::data_dir()
         .map(|dir| dir.join(recovery::DIRECTORY))
@@ -404,6 +413,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         status_menu: RefCell::default(),
         hotkeys: RefCell::new(hotkeys),
         configuring: Cell::new(false),
+        recording_key: Cell::new(false),
         tray_events,
         recovery: RefCell::new(Store::new(recovery)),
         microphone: RefCell::default(),
@@ -425,10 +435,11 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
             #[strong]
             app,
             move |_| {
-                // The same button sets up and resumes, as its notice says.
+                // The same button sets up, resumes and tries again, as its
+                // notice says.
                 let list = {
                     let hotkeys = app.hotkeys.borrow();
-                    if hotkeys.is_paused() {
+                    if hotkeys.is_paused() || matches!(hotkeys.notice(), Notice::Taken(_)) {
                         hotkeys.resume_list()
                     } else {
                         hotkeys.setup_list()
@@ -442,6 +453,26 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         #[weak]
         app,
         move |_| configure_hotkeys(&app)
+    ));
+    let page = &app.ui.hotkeys;
+    page.set_recordable(app.hotkeys.borrow().records_keys());
+    page.connect_record(glib::clone!(
+        #[weak]
+        app,
+        move |action, replacing| record_hotkey(&app, action, replacing)
+    ));
+    page.connect_remove(glib::clone!(
+        #[weak]
+        app,
+        move |action, trigger| remove_hotkey(&app, action, &trigger)
+    ));
+    page.connect_retry(glib::clone!(
+        #[weak]
+        app,
+        move || {
+            let list = app.hotkeys.borrow().resume_list();
+            glib::spawn_future_local(bind_hotkeys(Rc::clone(&app), list));
+        }
     ));
     let advanced = &app.ui.advanced;
     advanced.show_auto_unload(app.auto_unload());
@@ -1021,13 +1052,37 @@ impl App {
         }
         let page = &self.ui.hotkeys;
         page.show_notice(notice != Notice::None);
-        page.show_rows(|action| hotkeys.row(action));
+        let editable = self.can_record_keys(&hotkeys);
+        page.show_rows(|action| hotkeys.row(action), editable);
         page.show_change(
             hotkeys.configurable(),
             hotkeys.can_configure() && !self.configuring.get(),
         );
         drop(hotkeys);
         self.refresh_hero();
+    }
+
+    /// The user can record a hotkey's key now: in an X11 session that is
+    /// connected to the session bus, while the hotkeys do not bind, no
+    /// dictation runs and no recorder is open. Without the connection the
+    /// hotkeys cannot bind, so a recorded key would only change back.
+    fn can_record_keys(&self, hotkeys: &Hotkeys) -> bool {
+        hotkeys.records_keys()
+            && self.state.borrow().connection.is_some()
+            && !hotkeys.is_binding()
+            && !self.recording_key.get()
+            && self.state.borrow().phase == Phase::Idle
+    }
+
+    /// Saves the keys the user recorded, in an X11 session.
+    fn save_triggers(&self, triggers: &Triggers) {
+        let saved = self.settings.borrow_mut().set_values(vec![(
+            settings::X11_HOTKEY_TRIGGERS,
+            hotkeys::triggers_to_value(triggers),
+        )]);
+        if let Err(error) = saved {
+            eprintln!("typewhisper: the hotkeys' keys could not be saved: {error}");
+        }
     }
 
     /// A recording runs on the hotkeys' open session, whose listener must
@@ -1040,11 +1095,15 @@ impl App {
     /// Saves what the app remembers of the hotkeys, and whether they are
     /// paused.
     fn save_hotkeys(&self) {
-        let (stored, paused) = {
+        let (stored, paused, x11) = {
             let hotkeys = self.hotkeys.borrow();
-            (hotkeys.stored().to_json(), hotkeys.is_paused())
+            (
+                hotkeys.stored().to_json(),
+                hotkeys.is_paused(),
+                hotkeys.records_keys(),
+            )
         };
-        let written = hotkeys_path()
+        let written = hotkeys_path(x11)
             .and_then(|path| tw_platform::files::write_private(&path, stored.as_bytes()));
         if let Err(error) = written {
             eprintln!("typewhisper: the hotkeys could not be saved: {error}");
@@ -1077,8 +1136,10 @@ impl App {
 
     /// How Esc reaches the app while a dictation runs.
     fn escape_route(&self) -> EscapeRoute {
+        let x11 = self.hotkeys.borrow().records_keys();
         let state = self.state.borrow();
         EscapeRoute::new(EscapeMeans {
+            x11,
             gnome: is_gnome(),
             extension: state.bridge.as_ref().is_some_and(|b| b.takes_cancel_key()),
             kglobalaccel: state.kglobalaccel.is_some(),
@@ -1089,9 +1150,15 @@ impl App {
     /// Advanced says when the desktop gives the app no Esc.
     fn refresh_escape_note(&self) {
         let route = self.escape_route();
+        let x11 = self.hotkeys.borrow().records_keys();
         let state = self.state.borrow();
         let note = match route {
+            // Without the session bus no hotkey binds, which the hotkeys'
+            // notice says; X11 needs no extension.
+            EscapeRoute::None if x11 => EscapeNote::None,
             EscapeRoute::None => EscapeNote::NeedsExtension,
+            // The X11 grab of Esc failed: another app holds it.
+            EscapeRoute::Portal if state.escape_unassigned && x11 => EscapeNote::TakenByApp,
             EscapeRoute::Portal if state.escape_unassigned => EscapeNote::NoKey,
             EscapeRoute::KGlobalAccel if state.escape_grab.refused() => EscapeNote::Taken,
             _ => EscapeNote::None,
@@ -2708,20 +2775,22 @@ fn read_api_key(app: &Rc<App>, engine: &str) {
     ));
 }
 
-/// Where the app remembers the hotkeys, in its state folder.
-fn hotkeys_path() -> std::io::Result<std::path::PathBuf> {
-    Ok(tw_platform::state_dir()?.join("hotkeys.json"))
+/// Where the app remembers the hotkeys of an X11 session (`x11`) or of the
+/// portal, in its state folder.
+fn hotkeys_path(x11: bool) -> std::io::Result<std::path::PathBuf> {
+    Ok(tw_platform::state_dir()?.join(hotkeys::stored_file(x11)))
 }
 
-/// What the app remembers of the hotkeys. The first version only left a
-/// flag that its one shortcut was bound.
-fn load_hotkeys() -> Stored {
+/// What the app remembers of the hotkeys of an X11 session (`x11`) or of
+/// the portal. The first version, portal only, left just a flag that its
+/// one shortcut was bound.
+fn load_hotkeys(x11: bool) -> Stored {
     let Ok(dir) = tw_platform::state_dir() else {
         return Stored::default();
     };
-    match std::fs::read_to_string(dir.join("hotkeys.json")) {
+    match std::fs::read_to_string(dir.join(hotkeys::stored_file(x11))) {
         Ok(text) => Stored::from_json(&text),
-        Err(_) if dir.join("shortcut-bound").exists() => Stored::from_first_version(),
+        Err(_) if !x11 && dir.join("shortcut-bound").exists() => Stored::from_first_version(),
         Err(_) => Stored::default(),
     }
 }
@@ -2830,12 +2899,15 @@ async fn bind_hotkeys(app: Rc<App>, list: Vec<Hotkey>) {
     }
     let mut list = list;
     loop {
-        match ShortcutSession::bind(&connection, &hotkeys::new_bindings(&list)).await {
+        let new = app.hotkeys.borrow().new_bindings(&list);
+        match ShortcutSession::bind(&connection, &new).await {
             Ok((session, bindings, signals)) => {
                 let configurable = session.can_configure();
-                app.hotkeys
-                    .borrow_mut()
-                    .bound(&list, &bindings, configurable);
+                {
+                    let mut hotkeys = app.hotkeys.borrow_mut();
+                    hotkeys.take_problems(&session.problems());
+                    hotkeys.bound(&list, &bindings, configurable);
+                }
                 let listener = glib::spawn_future_local(hear_hotkeys(Rc::clone(&app), signals));
                 let mut state = app.state.borrow_mut();
                 state.keys_generation += 1;
@@ -2870,6 +2942,9 @@ async fn bind_hotkeys(app: Rc<App>, list: Vec<Hotkey>) {
 async fn hear_hotkeys(app: Rc<App>, mut signals: impl futures_util::Stream<Item = Signal> + Unpin) {
     while let Some(signal) = signals.next().await {
         match signal {
+            // The recorder takes the keys; a press that still reaches the
+            // hotkeys is the user's choice of key, not an action.
+            Signal::Key(..) if app.recording_key.get() => {}
             Signal::Key(id, event) => {
                 if let Some(action) = Hotkey::from_id(&id) {
                     hotkey_event(&app, action, event);
@@ -2911,10 +2986,175 @@ async fn list_hotkeys(app: Rc<App>) {
 
 /// Takes the keys the desktop reports for the open session.
 fn note_keys(app: &App, bindings: &[tw_platform::shortcuts::Binding]) {
-    app.state.borrow_mut().keys_generation += 1;
+    let session = {
+        let mut state = app.state.borrow_mut();
+        state.keys_generation += 1;
+        state.session.clone()
+    };
     app.hotkeys.borrow_mut().changed(bindings);
+    // In an X11 session a keymap change can make a key taken or free.
+    if let Some(session) = session
+        && app.hotkeys.borrow().is_open()
+    {
+        app.hotkeys.borrow_mut().take_problems(&session.problems());
+    }
     app.save_hotkeys();
     app.refresh_hotkeys();
+}
+
+/// Opens the key recorder for `action`, in an X11 session: a key in place of
+/// `replacing`, or one more.
+fn record_hotkey(app: &Rc<App>, action: Hotkey, replacing: Option<String>) {
+    let own = {
+        let hotkeys = app.hotkeys.borrow();
+        if !app.can_record_keys(&hotkeys) {
+            return;
+        }
+        hotkeys
+            .triggers()
+            .map(|triggers| triggers.values().flatten().cloned().collect())
+            .unwrap_or_default()
+    };
+    app.recording_key.set(true);
+    app.refresh_hotkeys();
+    let request = key_recorder::Request {
+        action,
+        replacing: replacing.clone(),
+        own,
+    };
+    let done = glib::clone!(
+        #[weak]
+        app,
+        move |outcome| {
+            let Some(current) = app.hotkeys.borrow().triggers().cloned() else {
+                return;
+            };
+            let (triggers, recorded, moved) = match outcome {
+                key_recorder::Outcome::Set(trigger) => {
+                    let (triggers, moved) =
+                        hotkeys::assign(&current, action, replacing.as_deref(), &trigger);
+                    (triggers, Some((action, trigger)), moved)
+                }
+                key_recorder::Outcome::Clear => match &replacing {
+                    Some(old) => (hotkeys::remove(&current, action, old), None, None),
+                    None => return,
+                },
+            };
+            if triggers != current {
+                glib::spawn_future_local(apply_triggers(
+                    Rc::clone(&app),
+                    triggers,
+                    recorded,
+                    moved,
+                ));
+            }
+        }
+    );
+    let closed = glib::clone!(
+        #[weak]
+        app,
+        move || {
+            app.recording_key.set(false);
+            app.refresh_hotkeys();
+        }
+    );
+    key_recorder::record(&app.ui.window.window, request, done, closed);
+}
+
+/// Removes the action's key `trigger`, in an X11 session.
+fn remove_hotkey(app: &Rc<App>, action: Hotkey, trigger: &str) {
+    let triggers = {
+        let hotkeys = app.hotkeys.borrow();
+        if !app.can_record_keys(&hotkeys) {
+            return;
+        }
+        let Some(current) = hotkeys.triggers() else {
+            return;
+        };
+        hotkeys::remove(current, action, trigger)
+    };
+    glib::spawn_future_local(apply_triggers(Rc::clone(app), triggers, None, None));
+}
+
+/// Grabs the hotkeys with the keys the user changed, and keeps them if that
+/// works: a key another app took since the recorder checked it puts the old
+/// keys back. `recorded` is the action and the key the user recorded, if
+/// any, `moved` the action the key moved from. While paused, the keys are
+/// only saved; resuming grabs them.
+async fn apply_triggers(
+    app: Rc<App>,
+    triggers: Triggers,
+    recorded: Option<(Hotkey, String)>,
+    moved: Option<Hotkey>,
+) {
+    let Some(old) = app.hotkeys.borrow().triggers().cloned() else {
+        return;
+    };
+    app.hotkeys.borrow_mut().set_triggers(triggers.clone());
+    if !app.hotkeys.borrow().is_paused() {
+        wait_to_rebind(&app).await;
+        let list = rebind_list(&app);
+        bind_hotkeys(Rc::clone(&app), list).await;
+        // Why the new keys cannot stay, as a toast: the recorded key is
+        // taken, or the bind failed, which the next bind would no longer
+        // show.
+        let refusal = {
+            let hotkeys = app.hotkeys.borrow();
+            let taken = recorded.as_ref().filter(|(action, trigger)| {
+                hotkeys.problem(*action, trigger) == Some(KeyProblem::Taken)
+            });
+            if let Some((_, trigger)) = taken {
+                let label = shortcuts::trigger_label(trigger).unwrap_or_default();
+                Some(Some(tr_with(
+                    "{keys} is taken by another app.",
+                    &[("keys", &label)],
+                )))
+            } else if !hotkeys.is_open() {
+                Some(hotkeys.error().map(str::to_owned))
+            } else {
+                None
+            }
+        };
+        if let Some(toast) = refusal {
+            app.hotkeys.borrow_mut().set_triggers(old);
+            wait_to_rebind(&app).await;
+            let list = rebind_list(&app);
+            bind_hotkeys(Rc::clone(&app), list).await;
+            if let Some(toast) = toast {
+                app.toast(&toast);
+            }
+            return;
+        }
+    }
+    app.save_triggers(&triggers);
+    if let Some(from) = moved {
+        app.toast(&tr_with(
+            "Shortcut moved from {action}.",
+            &[("action", &from.title())],
+        ));
+    }
+    app.refresh_hotkeys();
+}
+
+/// Waits until a bind may close the session: no other bind runs, and no
+/// dictation from the status menu runs, whose held key's release must reach
+/// the session that runs.
+async fn wait_to_rebind(app: &App) {
+    while app.hotkeys.borrow().is_binding() || app.rebind_would_cut_recording() {
+        glib::timeout_future(Duration::from_millis(300)).await;
+    }
+}
+
+/// The list a change of keys binds again: the one that bound, or every
+/// action if none did yet.
+fn rebind_list(app: &App) -> Vec<Hotkey> {
+    let hotkeys = app.hotkeys.borrow();
+    let list = hotkeys.resume_list();
+    if list.is_empty() {
+        hotkeys.setup_list()
+    } else {
+        list
+    }
 }
 
 /// "Change…": the desktop's settings for the hotkeys. Changes come back as

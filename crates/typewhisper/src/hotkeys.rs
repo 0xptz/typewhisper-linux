@@ -2,6 +2,10 @@
 //! desktop's global shortcuts portal and the keys the desktop gave them,
 //! pausing them, Esc while a dictation runs, and cancelling.
 //!
+//! In an X11 session the desktop has no settings for the app's shortcuts, so
+//! the user records the keys on the Hotkeys page ([`Triggers`]), the app
+//! grabs them itself and reports the keys it could not take.
+//!
 //! Nothing here touches GTK or the bus, so the tests can play the flows.
 
 use std::collections::BTreeMap;
@@ -9,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tw_platform::i18n::{n_, tr, tr_with};
-use tw_platform::shortcuts::{self, Binding, NewBinding, ShortcutEvent, Trigger};
+use tw_platform::keys;
+use tw_platform::shortcuts::{self, Binding, KeyProblem, NewBinding, ShortcutEvent, Trigger};
 
 /// What a hotkey does. Each one is its own portal shortcut, all bound in one
 /// session.
@@ -98,21 +103,130 @@ impl Action {
         }
     }
 
-    /// Only Hybrid suggests a key, so that the first dialog takes no keys
-    /// other apps use. The user gives the others keys in the dialog or later.
-    fn preferred_trigger(self) -> Option<&'static str> {
+    /// Only Hybrid has a key at first, so that the first dialog takes no
+    /// keys other apps use. The user gives the others keys in the dialog,
+    /// on X11 on the Hotkeys page, or later.
+    fn default_trigger(self) -> Option<&'static str> {
         (self == Action::Hybrid).then_some(shortcuts::DEFAULT_TRIGGER)
     }
 }
 
-/// The shortcuts to bind for `actions`.
-pub fn new_bindings(actions: &[Action]) -> Vec<NewBinding> {
+/// The keys the user recorded for each action in an X11 session, as
+/// triggers in the XDG shortcuts format (`CTRL+ALT+d`), in the order they
+/// were added. Every action is in it; an empty list means no key. No trigger
+/// is in two lists.
+pub type Triggers = BTreeMap<Action, Vec<String>>;
+
+/// The keys before the user recorded any: Hybrid's Ctrl+Alt+D.
+pub fn default_triggers() -> Triggers {
+    Action::ALL
+        .into_iter()
+        .map(|action| {
+            let keys = action.default_trigger().map(str::to_owned);
+            (action, keys.into_iter().collect())
+        })
+        .collect()
+}
+
+/// Reads the recorded keys from their setting,
+/// [`tw_platform::settings::X11_HOTKEY_TRIGGERS`]: an object of action IDs,
+/// each with a list of triggers or a single one. Without the setting, the
+/// defaults. Unknown IDs and triggers that cannot be read are dropped, and
+/// so is a trigger another action already has.
+pub fn triggers_from_value(value: Option<&Value>) -> Triggers {
+    let Some(object) = value.and_then(Value::as_object) else {
+        return default_triggers();
+    };
+    let mut seen: Vec<String> = Vec::new();
+    Action::ALL
+        .into_iter()
+        .map(|action| {
+            let written: Vec<&str> = match object.get(action.id()) {
+                Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).collect(),
+                Some(Value::String(trigger)) => vec![trigger.as_str()],
+                _ => Vec::new(),
+            };
+            let mut keys = Vec::new();
+            for trigger in written.into_iter().filter_map(keys::canonical) {
+                if !seen.contains(&trigger) {
+                    seen.push(trigger.clone());
+                    keys.push(trigger);
+                }
+            }
+            (action, keys)
+        })
+        .collect()
+}
+
+/// The recorded keys as their setting holds them: every action with its
+/// list, also an empty one, so a key the user removed stays removed.
+pub fn triggers_to_value(triggers: &Triggers) -> Value {
+    Value::Object(
+        Action::ALL
+            .into_iter()
+            .map(|action| {
+                let keys = triggers.get(&action).cloned().unwrap_or_default();
+                (action.id().to_owned(), json!(keys))
+            })
+            .collect(),
+    )
+}
+
+/// `triggers` with `trigger` recorded for `action`, in place of `replacing`
+/// if the action has that key, else added. A key another action has moves
+/// from it, as on macOS; that action comes back with the new map. The key
+/// the action already has changes nothing.
+pub fn assign(
+    triggers: &Triggers,
+    action: Action,
+    replacing: Option<&str>,
+    trigger: &str,
+) -> (Triggers, Option<Action>) {
+    let mut triggers = triggers.clone();
+    let list = triggers.entry(action).or_default();
+    if list.iter().any(|t| t == trigger) {
+        return (triggers, None);
+    }
+    match replacing.and_then(|old| list.iter().position(|t| t == old)) {
+        Some(index) => list[index] = trigger.to_owned(),
+        None => list.push(trigger.to_owned()),
+    }
+    let mut moved = None;
+    for (other, keys) in triggers.iter_mut().filter(|(other, _)| **other != action) {
+        if keys.iter().any(|t| t == trigger) {
+            keys.retain(|t| t != trigger);
+            moved = Some(*other);
+        }
+    }
+    (triggers, moved)
+}
+
+/// `triggers` without `trigger` for `action`.
+pub fn remove(triggers: &Triggers, action: Action, trigger: &str) -> Triggers {
+    let mut triggers = triggers.clone();
+    if let Some(keys) = triggers.get_mut(&action) {
+        keys.retain(|t| t != trigger);
+    }
+    triggers
+}
+
+/// The shortcuts to bind for `actions`. With `triggers`, in an X11 session,
+/// each gets the keys the user recorded; on the portal each suggests only
+/// its default key, so the user's X11 keys are never offered to GNOME or KDE.
+pub fn new_bindings(actions: &[Action], triggers: Option<&Triggers>) -> Vec<NewBinding> {
     actions
         .iter()
         .map(|action| NewBinding {
             id: action.id().to_owned(),
             description: tr(action.description()),
-            trigger: action.preferred_trigger(),
+            triggers: match triggers {
+                Some(triggers) => triggers.get(action).cloned().unwrap_or_default(),
+                None => action
+                    .default_trigger()
+                    .map(str::to_owned)
+                    .into_iter()
+                    .collect(),
+            },
         })
         .collect()
 }
@@ -126,12 +240,17 @@ pub fn escape_binding() -> NewBinding {
     NewBinding {
         id: ESCAPE.to_owned(),
         description: tr("Cancel dictation with Esc while it runs"),
-        trigger: Some("Escape"),
+        triggers: vec!["Escape".to_owned()],
     }
 }
 
 /// What the app remembers of the hotkeys between starts, in its state
-/// folder. The keys themselves stay with the desktop.
+/// folder. On the portal the keys themselves stay with the desktop; in an
+/// X11 session the keys the user recorded are settings, see [`Triggers`],
+/// and `keys` holds what was grabbed. The two keep separate files, see
+/// [`stored_file`]: a list the user cut down in the desktop's dialog must
+/// not limit what an X11 session grabs, and an X11 session, which binds
+/// every action, must not make the portal show its dialog unasked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stored {
     /// The actions of the last session that bound, in order.
@@ -141,6 +260,16 @@ pub struct Stored {
     /// What the desktop showed last for each action's keys, by ID, so the
     /// keys show while the hotkeys are paused.
     pub keys: BTreeMap<String, String>,
+}
+
+/// The file in the state folder that keeps [`Stored`] for an X11 session
+/// (`x11`) or for the portal.
+pub fn stored_file(x11: bool) -> &'static str {
+    if x11 {
+        "hotkeys-x11.json"
+    } else {
+        "hotkeys.json"
+    }
 }
 
 impl Stored {
@@ -234,6 +363,11 @@ pub enum Notice {
     Missing,
     /// Bound, but no dictation hotkey has a key.
     NoKey,
+    /// The same in an X11 session, where the user records the keys.
+    NoRecordedKey,
+    /// No dictation hotkey has a key, as another app holds one, which the
+    /// text names (`Ctrl+Alt+D`). X11 only.
+    Taken(String),
     /// Paused from the status menu, with the reason resuming failed, if it
     /// did.
     Paused(Option<String>),
@@ -268,6 +402,19 @@ impl Notice {
                 tr("No hotkey"),
                 tr("No key assigned. Assign one in the desktop's keyboard settings."),
                 None,
+            ),
+            Notice::NoRecordedKey => (
+                tr("No hotkey"),
+                tr("No key assigned. Record one on the Hotkeys page."),
+                None,
+            ),
+            Notice::Taken(keys) => (
+                tr("Hotkey taken"),
+                tr_with(
+                    "Another app uses {keys}. Close it and try again, or choose another shortcut on the Hotkeys page.",
+                    &[("keys", keys)],
+                ),
+                Some(tr("Try Again")),
             ),
             Notice::Paused(error) => (
                 tr("Dictation hotkeys paused"),
@@ -307,15 +454,65 @@ pub struct Hotkeys {
     declined: bool,
     /// The desktop can show its settings for the session's shortcuts.
     configurable: bool,
+    /// The keys the user recorded, in an X11 session, where the app takes
+    /// them itself and the desktop shows no dialog; `None` on the portal.
+    triggers: Option<Triggers>,
+    /// The recorded keys the last bind could not grab: action, trigger and
+    /// why.
+    problems: Vec<(Action, String, KeyProblem)>,
 }
 
 impl Hotkeys {
-    pub fn new(stored: Stored, paused: bool) -> Self {
+    /// `triggers` are the recorded keys in an X11 session, `None` where the
+    /// portal's desktop assigns the keys.
+    pub fn new(stored: Stored, paused: bool, triggers: Option<Triggers>) -> Self {
         Self {
             stored,
             paused,
+            triggers,
             ..Self::default()
         }
+    }
+
+    /// The user records the keys on the Hotkeys page: an X11 session.
+    pub fn records_keys(&self) -> bool {
+        self.triggers.is_some()
+    }
+
+    /// The recorded keys, in an X11 session.
+    pub fn triggers(&self) -> Option<&Triggers> {
+        self.triggers.as_ref()
+    }
+
+    /// The user recorded or removed keys; the next bind grabs them.
+    pub fn set_triggers(&mut self, triggers: Triggers) {
+        if self.triggers.is_some() {
+            self.triggers = Some(triggers);
+        }
+    }
+
+    /// The shortcuts to bind for `list`.
+    pub fn new_bindings(&self, list: &[Action]) -> Vec<NewBinding> {
+        new_bindings(list, self.triggers.as_ref())
+    }
+
+    /// The keys the session that bound could not grab, as
+    /// [`tw_platform::shortcuts::ShortcutSession::problems`] reports them.
+    pub fn take_problems(&mut self, problems: &[(String, String, KeyProblem)]) {
+        self.problems = problems
+            .iter()
+            .filter_map(|(id, trigger, problem)| {
+                Some((Action::from_id(id)?, trigger.clone(), *problem))
+            })
+            .collect();
+    }
+
+    /// Why the action's recorded key `trigger` has no grab, if it has none.
+    pub fn problem(&self, action: Action, trigger: &str) -> Option<KeyProblem> {
+        self.problems
+            .iter()
+            .find(|(a, t, _)| *a == action && t == trigger)
+            .map(|(_, _, problem)| *problem)
     }
 
     pub fn stored(&self) -> &Stored {
@@ -328,6 +525,11 @@ impl Hotkeys {
 
     pub fn is_binding(&self) -> bool {
         self.binding
+    }
+
+    /// Why the last bind failed, until the next one begins.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     pub fn is_paused(&self) -> bool {
@@ -352,7 +554,7 @@ impl Hotkeys {
             return false;
         }
         if self.paused {
-            !self.stored.bound.is_empty()
+            self.records_keys() || !self.stored.bound.is_empty()
         } else {
             self.open && !recording
         }
@@ -361,9 +563,17 @@ impl Hotkeys {
     /// What to bind at startup, if anything. A list that misses actions of
     /// this version binds all of them, which shows the desktop's dialog;
     /// once the dialog offered them, the last list that bound counts, so a
-    /// closed dialog does not come back at every start.
+    /// closed dialog does not come back at every start. Nothing ever bound
+    /// waits for "Set Up" on the portal, whose dialog must not appear
+    /// unasked; an X11 session shows none and always binds every action.
     pub fn startup_list(&self) -> Option<Vec<Action>> {
-        if self.paused || self.stored.bound.is_empty() {
+        if self.paused {
+            return None;
+        }
+        if self.records_keys() {
+            return Some(Action::ALL.to_vec());
+        }
+        if self.stored.bound.is_empty() {
             return None;
         }
         let offered_all = Action::ALL.iter().all(|a| self.stored.offered.contains(a));
@@ -380,9 +590,13 @@ impl Hotkeys {
     }
 
     /// The list that resuming binds: the one that was paused, without a
-    /// dialog.
+    /// dialog. An X11 session binds every action, whatever list was stored.
     pub fn resume_list(&self) -> Vec<Action> {
-        self.stored.bound.clone()
+        if self.records_keys() {
+            Action::ALL.to_vec()
+        } else {
+            self.stored.bound.clone()
+        }
     }
 
     /// A bind of `list` starts; the old session, if any, is closed first.
@@ -390,20 +604,22 @@ impl Hotkeys {
     /// lacked. Returns the bind's number for [`Hotkeys::still_binding`].
     pub fn begin_bind(&mut self, list: &[Action]) -> u64 {
         self.binding = true;
-        self.waiting = list.iter().any(|a| !self.stored.bound.contains(a));
+        // An X11 session shows no dialog.
+        self.waiting = !self.records_keys() && list.iter().any(|a| !self.stored.bound.contains(a));
         self.binds += 1;
         self.open = false;
         self.error = None;
         self.declined = false;
+        self.problems.clear();
         self.binds
     }
 
     /// The bind with this number still runs a while after it began, so the
     /// desktop waits for the user, even for actions the app bound before,
     /// as after the user removed them in the desktop's settings. True when
-    /// that is news.
+    /// that is news. Never in an X11 session, which shows no dialog.
     pub fn still_binding(&mut self, bind: u64) -> bool {
-        let news = self.binding && self.binds == bind && !self.waiting;
+        let news = self.binding && self.binds == bind && !self.waiting && !self.records_keys();
         self.waiting |= news;
         news
     }
@@ -457,6 +673,7 @@ impl Hotkeys {
     pub fn pause(&mut self) {
         self.open = false;
         self.paused = true;
+        self.problems.clear();
     }
 
     fn offer(&mut self, list: &[Action]) {
@@ -490,10 +707,22 @@ impl Hotkeys {
         (self.open || self.paused) && self.stored.bound.contains(&action)
     }
 
-    /// The action's keys, readable, one by one.
+    /// The action's keys, readable, one by one: those the desktop gave it or
+    /// the app grabbed. While paused in an X11 session, the recorded ones,
+    /// which resuming grabs.
     pub fn keys(&self, action: Action) -> Vec<String> {
         if !self.has(action) {
             return Vec::new();
+        }
+        if self.paused
+            && let Some(triggers) = &self.triggers
+        {
+            return triggers
+                .get(&action)
+                .into_iter()
+                .flatten()
+                .filter_map(|trigger| shortcuts::trigger_label(trigger))
+                .collect();
         }
         self.stored
             .keys
@@ -533,17 +762,37 @@ impl Hotkeys {
         } else if Action::ALL.iter().any(|a| !self.stored.bound.contains(a)) {
             Notice::Missing
         } else if self.dictation_key().is_empty() {
-            Notice::NoKey
+            if let Some(keys) = self.taken_dictation_key() {
+                Notice::Taken(keys)
+            } else if self.records_keys() {
+                Notice::NoRecordedKey
+            } else {
+                Notice::NoKey
+            }
         } else {
             Notice::None
         }
+    }
+
+    /// The first recorded dictation key that another app holds, readable.
+    fn taken_dictation_key(&self) -> Option<String> {
+        self.problems
+            .iter()
+            .find(|(action, _, problem)| {
+                action.trigger().is_some() && *problem == KeyProblem::Taken
+            })
+            .and_then(|(_, trigger, _)| shortcuts::trigger_label(trigger))
     }
 
     /// No hotkey can start a dictation now, so Home does not invite the
     /// user to press one. Pausing is shown on its own.
     pub fn blocks_dictation(&self) -> bool {
         match self.notice() {
-            Notice::NotSetUp | Notice::Failed(_) | Notice::NoKey => true,
+            Notice::NotSetUp
+            | Notice::Failed(_)
+            | Notice::NoKey
+            | Notice::NoRecordedKey
+            | Notice::Taken(_) => true,
             // The old session closed before the bind that waits.
             Notice::Waiting => true,
             // The list that bound again may have no key either.
@@ -553,9 +802,40 @@ impl Hotkeys {
     }
 
     /// What a row on the Hotkeys page shows next to the action: its keys,
-    /// or why it has none.
+    /// or why it has none. In an X11 session, the recorded keys, each with
+    /// what kept the app from grabbing it.
     pub fn row(&self, action: Action) -> Row {
-        let keys = self.keys(action);
+        if let Some(triggers) = &self.triggers {
+            let keys: Vec<RowKey> = triggers
+                .get(&action)
+                .into_iter()
+                .flatten()
+                .map(|trigger| RowKey {
+                    label: shortcuts::trigger_label(trigger).unwrap_or_else(|| trigger.clone()),
+                    trigger: Some(trigger.clone()),
+                    problem: self.problem(action, trigger),
+                })
+                .collect();
+            let missing = if keys.is_empty() {
+                tr("No key")
+            } else {
+                String::new()
+            };
+            return Row {
+                keys,
+                missing,
+                recordable: true,
+            };
+        }
+        let keys: Vec<RowKey> = self
+            .keys(action)
+            .into_iter()
+            .map(|label| RowKey {
+                label,
+                trigger: None,
+                problem: None,
+            })
+            .collect();
         let missing = if !keys.is_empty() {
             String::new()
         } else if self.has(action) {
@@ -563,15 +843,43 @@ impl Hotkeys {
         } else {
             tr("Not set up")
         };
-        Row { keys, missing }
+        Row {
+            keys,
+            missing,
+            recordable: false,
+        }
+    }
+}
+
+/// A key in a row of the Hotkeys page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowKey {
+    /// The key as shown, such as `Ctrl+Alt+D`.
+    pub label: String,
+    /// The recorded trigger, in an X11 session.
+    pub trigger: Option<String>,
+    /// Why the app could not grab it, in an X11 session.
+    pub problem: Option<KeyProblem>,
+}
+
+impl RowKey {
+    /// What the row says about the key's problem, if it has one.
+    pub fn problem_text(&self) -> Option<String> {
+        Some(match self.problem? {
+            KeyProblem::Taken => tr("Taken by another app"),
+            KeyProblem::NotInLayout => tr("Not in this keyboard layout"),
+            KeyProblem::Unknown => tr("Could not be set"),
+        })
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
-    pub keys: Vec<String>,
+    pub keys: Vec<RowKey>,
     /// Shown instead of keys, such as "No key".
     pub missing: String,
+    /// The user records the keys here: an X11 session.
+    pub recordable: bool,
 }
 
 /// What Esc does while a dictation runs, as on macOS, under its key there.
@@ -760,15 +1068,19 @@ pub enum EscapeRoute {
     KGlobalAccel,
     /// A second portal session binds only Esc. GNOME stores exactly the list
     /// a session binds, so this would make it forget the other hotkeys, and
-    /// KDE Plasma 6.0.5 to 6.7.3 deletes them.
+    /// KDE Plasma 6.0.5 to 6.7.3 deletes them. In an X11 session the second
+    /// session is the app's own grab of Esc, which also hears Esc while a
+    /// held hotkey's grab takes every key.
     Portal,
-    /// GNOME without the extension, or no portal.
+    /// GNOME's Wayland session without the extension, or no portal.
     None,
 }
 
 /// What the desktop offers for taking Esc.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EscapeMeans {
+    /// An X11 session, where the app grabs the keys itself.
+    pub x11: bool,
     pub gnome: bool,
     /// The GNOME Shell extension runs and can take Esc.
     pub extension: bool,
@@ -780,9 +1092,18 @@ pub struct EscapeMeans {
 
 impl EscapeRoute {
     /// The first that works of the extension, KGlobalAccel and a portal
-    /// session. GNOME takes Esc only through the extension.
+    /// session. GNOME takes Esc only through the extension. An X11 session,
+    /// GNOME on Xorg and Plasma on X11 included, always grabs Esc itself:
+    /// while a held push-to-talk key's grab is active, X sends every key to
+    /// the app, so neither the extension nor KGlobalAccel would hear Esc.
     pub fn new(means: EscapeMeans) -> Self {
-        if means.extension {
+        if means.x11 {
+            if means.portal {
+                EscapeRoute::Portal
+            } else {
+                EscapeRoute::None
+            }
+        } else if means.extension {
             EscapeRoute::Extension
         } else if means.gnome {
             EscapeRoute::None
@@ -900,11 +1221,11 @@ mod tests {
             assert_eq!(Action::from_id(action.id()), Some(action));
         }
         assert_eq!(Action::from_id("escape"), None);
-        let new = new_bindings(&Action::ALL);
+        let new = new_bindings(&Action::ALL, None);
         assert_eq!(new.len(), 6);
-        assert_eq!(new[0].trigger, Some("CTRL+ALT+d"));
+        assert_eq!(new[0].triggers, ["CTRL+ALT+d"]);
         assert_eq!(new[0].description, "Start and stop dictation");
-        assert!(new[1..].iter().all(|n| n.trigger.is_none()));
+        assert!(new[1..].iter().all(|n| n.triggers.is_empty()));
     }
 
     #[test]
@@ -922,7 +1243,7 @@ mod tests {
 
     #[test]
     fn a_new_user_sets_up_every_action() {
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         assert_eq!(hotkeys.startup_list(), None);
         assert_eq!(hotkeys.notice(), Notice::NotSetUp);
         assert!(hotkeys.blocks_dictation());
@@ -945,9 +1266,13 @@ mod tests {
             hotkeys.row(Action::Cancel),
             Row {
                 keys: vec![],
-                missing: "No key".into()
+                missing: "No key".into(),
+                recordable: false,
             }
         );
+        let toggle = hotkeys.row(Action::Toggle);
+        assert_eq!(toggle.keys[1].label, "Pause");
+        assert_eq!(toggle.keys[1].trigger, None);
         assert!(hotkeys.can_configure());
         assert!(hotkeys.can_pause(false));
         // Not while a recording runs; a held key's release would be lost.
@@ -958,7 +1283,7 @@ mod tests {
 
     #[test]
     fn closing_the_first_dialog_leaves_the_hotkeys_not_set_up() {
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         assert_eq!(hotkeys.declined(&Action::ALL), None);
         assert_eq!(hotkeys.notice(), Notice::NotSetUp);
@@ -969,13 +1294,13 @@ mod tests {
 
     #[test]
     fn the_first_version_binds_every_action_once() {
-        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false);
+        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false, None);
         // The new actions bind with the old one: GNOME shows its dialog
         // for all of them, KDE for the new ones.
         assert_eq!(hotkeys.startup_list(), Some(Action::ALL.to_vec()));
 
         // KDE: closing the dialog binds the new ones without keys.
-        let mut kde = Hotkeys::new(Stored::from_first_version(), false);
+        let mut kde = Hotkeys::new(Stored::from_first_version(), false, None);
         kde.begin_bind(&Action::ALL);
         let mut bindings = all_bound();
         bindings[2].trigger_description.clear();
@@ -1011,7 +1336,7 @@ mod tests {
 
     #[test]
     fn pausing_keeps_the_keys_and_resumes_the_same_list() {
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.bound(&Action::ALL, &all_bound(), true);
         hotkeys.pause();
@@ -1025,7 +1350,7 @@ mod tests {
         assert_eq!(hotkeys.resume_list(), Action::ALL.to_vec());
 
         // Paused across a restart: nothing binds until the user resumes.
-        let restarted = Hotkeys::new(hotkeys.stored().clone(), true);
+        let restarted = Hotkeys::new(hotkeys.stored().clone(), true, None);
         assert_eq!(restarted.startup_list(), None);
         assert_eq!(restarted.notice(), Notice::Paused(None));
         assert_eq!(restarted.dictation_key(), "Ctrl+Alt+D");
@@ -1039,7 +1364,7 @@ mod tests {
     #[test]
     fn gnome_names_only_shortcuts_with_a_key() {
         // GNOME's answer after "Add" with five shortcuts still disabled.
-        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false);
+        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.bound(
             &Action::ALL,
@@ -1056,7 +1381,7 @@ mod tests {
     fn a_bind_that_takes_a_while_waits_for_the_dialog() {
         // The app bound every action before, but the desktop no longer has
         // them, so it asks again at the start.
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.bound(&Action::ALL, &all_bound(), true);
         let list = hotkeys.startup_list().unwrap_or_default();
@@ -1081,7 +1406,7 @@ mod tests {
     fn a_declined_startup_bind_offers_set_up_again() {
         // The stored list itself brought the dialog back, and the user
         // closed it: there is nothing else to bind.
-        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false);
+        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.bound(&Action::ALL, &all_bound(), true);
         hotkeys.begin_bind(&Action::ALL);
@@ -1099,7 +1424,7 @@ mod tests {
 
     #[test]
     fn a_failed_resume_says_why() {
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.bound(&Action::ALL, &all_bound(), true);
         hotkeys.pause();
@@ -1118,7 +1443,7 @@ mod tests {
 
     #[test]
     fn a_fallback_without_a_dictation_key_blocks_dictation() {
-        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false);
+        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.declined(&Action::ALL);
         hotkeys.bound(&[Action::Hybrid], &[binding("dictate", "")], true);
@@ -1129,7 +1454,7 @@ mod tests {
 
     #[test]
     fn follows_changes_from_the_desktop() {
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.bound(&Action::ALL, &all_bound(), false);
         assert!(!hotkeys.can_configure(), "portal version 1");
@@ -1157,7 +1482,7 @@ mod tests {
 
     #[test]
     fn a_portal_error_shows_until_a_bind_works() {
-        let mut hotkeys = Hotkeys::new(Stored::default(), false);
+        let mut hotkeys = Hotkeys::new(Stored::default(), false, None);
         hotkeys.begin_bind(&Action::ALL);
         hotkeys.failed("no portal".into());
         assert_eq!(hotkeys.notice(), Notice::Failed("no portal".into()));
@@ -1184,6 +1509,210 @@ mod tests {
         assert_eq!(read.offered, [Action::Toggle]);
         assert!(read.keys.is_empty());
         assert_eq!(Stored::from_json("not json"), Stored::default());
+    }
+
+    fn x11(stored: Stored, paused: bool) -> Hotkeys {
+        Hotkeys::new(stored, paused, Some(default_triggers()))
+    }
+
+    fn problem(id: &str, trigger: &str, problem: KeyProblem) -> (String, String, KeyProblem) {
+        (id.to_owned(), trigger.to_owned(), problem)
+    }
+
+    fn x11_bound(hotkeys: &Hotkeys) -> Vec<Binding> {
+        let triggers = hotkeys.triggers().unwrap();
+        Action::ALL
+            .into_iter()
+            .map(|action| {
+                let keys: Vec<String> = triggers[&action]
+                    .iter()
+                    .filter(|t| hotkeys.problem(action, t).is_none())
+                    .filter_map(|t| shortcuts::trigger_label(t))
+                    .collect();
+                binding(action.id(), &keys.join(", "))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn x11_binds_every_action_at_the_first_start() {
+        let mut hotkeys = x11(Stored::default(), false);
+        assert!(hotkeys.records_keys());
+        assert_eq!(hotkeys.startup_list(), Some(Action::ALL.to_vec()));
+        let bind = hotkeys.begin_bind(&Action::ALL);
+        assert_eq!(hotkeys.notice(), Notice::None, "no dialog to wait for");
+        assert!(!hotkeys.still_binding(bind));
+        assert_eq!(hotkeys.notice(), Notice::None);
+        let new = hotkeys.new_bindings(&Action::ALL);
+        assert_eq!(new[0].triggers, ["CTRL+ALT+d"]);
+        let bindings = x11_bound(&hotkeys);
+        hotkeys.bound(&Action::ALL, &bindings, false);
+        assert_eq!(hotkeys.notice(), Notice::None);
+        assert_eq!(hotkeys.dictation_key(), "Ctrl+Alt+D");
+        let row = hotkeys.row(Action::Hybrid);
+        assert!(row.recordable);
+        assert_eq!(row.keys[0].label, "Ctrl+Alt+D");
+        assert_eq!(row.keys[0].trigger.as_deref(), Some("CTRL+ALT+d"));
+        assert_eq!(hotkeys.row(Action::Toggle).missing, "No key");
+        // Paused across a restart, nothing binds there either.
+        assert_eq!(x11(Stored::default(), true).startup_list(), None);
+        // The portal keeps its Set Up step.
+        assert_eq!(
+            Hotkeys::new(Stored::default(), false, None).startup_list(),
+            None
+        );
+    }
+
+    #[test]
+    fn x11_binds_every_action_whatever_list_was_stored() {
+        // A list cut down in a portal dialog never limits an X11 session.
+        let stored = Stored {
+            bound: vec![Action::Hybrid],
+            offered: Action::ALL.to_vec(),
+            keys: BTreeMap::new(),
+        };
+        let hotkeys = x11(stored.clone(), false);
+        assert_eq!(hotkeys.startup_list(), Some(Action::ALL.to_vec()));
+        assert_eq!(hotkeys.resume_list(), Action::ALL.to_vec());
+        // The portal keeps its cut-down list.
+        let portal = Hotkeys::new(stored, false, None);
+        assert_eq!(portal.startup_list(), Some(vec![Action::Hybrid]));
+        assert_eq!(portal.resume_list(), [Action::Hybrid]);
+        // Paused with nothing stored for X11, resuming still binds.
+        assert!(x11(Stored::default(), true).can_pause(false));
+        assert!(!Hotkeys::new(Stored::default(), true, None).can_pause(false));
+        // Each keeps its own file.
+        assert_ne!(stored_file(true), stored_file(false));
+    }
+
+    #[test]
+    fn x11_names_a_taken_key_and_tries_again() {
+        let mut hotkeys = x11(Stored::default(), false);
+        hotkeys.begin_bind(&Action::ALL);
+        hotkeys.take_problems(&[
+            problem("dictate", "CTRL+ALT+d", KeyProblem::Taken),
+            problem("escape", "Escape", KeyProblem::Taken),
+        ]);
+        let bindings = x11_bound(&hotkeys);
+        hotkeys.bound(&Action::ALL, &bindings, false);
+        assert_eq!(hotkeys.notice(), Notice::Taken("Ctrl+Alt+D".into()));
+        assert!(hotkeys.blocks_dictation());
+        let (title, text, button) = hotkeys.notice().texts();
+        assert_eq!(title, "Hotkey taken");
+        assert_eq!(
+            text,
+            "Another app uses Ctrl+Alt+D. Close it and try again, or choose another shortcut on the Hotkeys page."
+        );
+        assert_eq!(button.as_deref(), Some("Try Again"));
+        let key = &hotkeys.row(Action::Hybrid).keys[0];
+        assert_eq!(key.problem, Some(KeyProblem::Taken));
+        assert_eq!(key.problem_text().as_deref(), Some("Taken by another app"));
+
+        // Try Again binds the same list; the key is free now.
+        hotkeys.begin_bind(&hotkeys.resume_list());
+        assert_eq!(hotkeys.problem(Action::Hybrid, "CTRL+ALT+d"), None);
+        let bindings = x11_bound(&hotkeys);
+        hotkeys.bound(&Action::ALL, &bindings, false);
+        assert_eq!(hotkeys.notice(), Notice::None);
+
+        // A second dictation key that works keeps dictation going.
+        let mut triggers = default_triggers();
+        triggers.insert(Action::Toggle, vec!["F9".into()]);
+        hotkeys.set_triggers(triggers);
+        hotkeys.begin_bind(&Action::ALL);
+        hotkeys.take_problems(&[problem("dictate", "CTRL+ALT+d", KeyProblem::Taken)]);
+        let bindings = x11_bound(&hotkeys);
+        hotkeys.bound(&Action::ALL, &bindings, false);
+        assert_eq!(hotkeys.notice(), Notice::None);
+        assert_eq!(hotkeys.dictation_key(), "F9");
+
+        // Without any dictation key, the notice points at the Hotkeys page.
+        let mut none = default_triggers();
+        none.insert(Action::Hybrid, Vec::new());
+        hotkeys.set_triggers(none);
+        hotkeys.begin_bind(&Action::ALL);
+        let bindings = x11_bound(&hotkeys);
+        hotkeys.bound(&Action::ALL, &bindings, false);
+        assert_eq!(hotkeys.notice(), Notice::NoRecordedKey);
+        assert_eq!(
+            hotkeys.notice().texts().1,
+            "No key assigned. Record one on the Hotkeys page."
+        );
+        assert!(hotkeys.blocks_dictation());
+    }
+
+    #[test]
+    fn x11_keys_recorded_while_paused_show_until_resumed() {
+        let mut hotkeys = x11(Stored::default(), false);
+        hotkeys.begin_bind(&Action::ALL);
+        let bindings = x11_bound(&hotkeys);
+        hotkeys.bound(&Action::ALL, &bindings, false);
+        hotkeys.pause();
+        let (triggers, _) = assign(hotkeys.triggers().unwrap(), Action::Hybrid, None, "F9");
+        hotkeys.set_triggers(triggers);
+        assert_eq!(hotkeys.keys(Action::Hybrid), ["Ctrl+Alt+D", "F9"]);
+        // The portal ignores recorded keys.
+        let mut portal = Hotkeys::new(Stored::default(), false, None);
+        portal.set_triggers(default_triggers());
+        assert!(portal.triggers().is_none());
+        assert!(
+            portal.new_bindings(&[Action::Toggle])[0]
+                .triggers
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn recorded_keys_read_back_and_skip_garbage() {
+        assert_eq!(triggers_from_value(None), default_triggers());
+        assert_eq!(default_triggers()[&Action::Hybrid], ["CTRL+ALT+d"]);
+        assert!(default_triggers()[&Action::Cancel].is_empty());
+        let mut triggers = default_triggers();
+        triggers.insert(Action::PushToTalk, vec!["F9".into(), "LOGO+space".into()]);
+        triggers.insert(Action::Hybrid, Vec::new());
+        let value = triggers_to_value(&triggers);
+        assert_eq!(value["dictate"], json!([]));
+        assert_eq!(triggers_from_value(Some(&value)), triggers);
+
+        let read = triggers_from_value(Some(&json!({
+            "dictate": "alt+ctrl+D",
+            "push_to_talk": ["F9", "CTRL+Nonsense", 3, "CTRL+ALT+d"],
+            "toggle": "F9",
+            "palette": ["F10"],
+            "cancel": 7,
+        })));
+        assert_eq!(read[&Action::Hybrid], ["CTRL+ALT+d"]);
+        assert_eq!(read[&Action::PushToTalk], ["F9"], "later duplicates go");
+        assert!(read[&Action::Toggle].is_empty());
+        assert!(read[&Action::Cancel].is_empty());
+        assert_eq!(read.len(), Action::ALL.len());
+        // A setting that is no object gives the defaults.
+        assert_eq!(triggers_from_value(Some(&json!("x"))), default_triggers());
+    }
+
+    #[test]
+    fn a_recorded_key_moves_from_another_action() {
+        let triggers = default_triggers();
+        let (added, moved) = assign(&triggers, Action::Toggle, None, "F9");
+        assert_eq!(moved, None);
+        assert_eq!(added[&Action::Toggle], ["F9"]);
+        let (moved_map, moved) = assign(&added, Action::PushToTalk, None, "CTRL+ALT+d");
+        assert_eq!(moved, Some(Action::Hybrid));
+        assert!(moved_map[&Action::Hybrid].is_empty());
+        assert_eq!(moved_map[&Action::PushToTalk], ["CTRL+ALT+d"]);
+        // Replacing keeps the place in the list.
+        let (two, _) = assign(&added, Action::Toggle, None, "F10");
+        let (replaced, _) = assign(&two, Action::Toggle, Some("F9"), "F11");
+        assert_eq!(replaced[&Action::Toggle], ["F11", "F10"]);
+        // The key the action has changes nothing.
+        let (same, moved) = assign(&two, Action::Toggle, Some("F9"), "F10");
+        assert_eq!((same, moved), (two.clone(), None));
+        let removed = remove(&two, Action::Toggle, "F9");
+        assert_eq!(removed[&Action::Toggle], ["F10"]);
+        assert_eq!(
+            new_bindings(&[Action::Toggle], Some(&two))[0].triggers,
+            ["F9", "F10"]
+        );
     }
 
     #[test]
@@ -1316,6 +1845,7 @@ mod tests {
     fn escape_goes_through_the_extension_then_kglobalaccel_then_a_portal_session() {
         let route = |gnome, extension, kglobalaccel, portal| {
             EscapeRoute::new(EscapeMeans {
+                x11: false,
                 gnome,
                 extension,
                 kglobalaccel,
@@ -1334,6 +1864,20 @@ mod tests {
         assert_eq!(route(false, false, false, false), EscapeRoute::None);
         // The extension wins elsewhere too.
         assert_eq!(route(false, true, true, true), EscapeRoute::Extension);
+        // X11 sessions grab Esc themselves, also on GNOME and KDE Plasma.
+        let x11 = |gnome, extension, kglobalaccel, portal| {
+            EscapeRoute::new(EscapeMeans {
+                x11: true,
+                gnome,
+                extension,
+                kglobalaccel,
+                portal,
+            })
+        };
+        assert_eq!(x11(true, false, false, true), EscapeRoute::Portal);
+        assert_eq!(x11(true, true, false, true), EscapeRoute::Portal);
+        assert_eq!(x11(false, false, true, true), EscapeRoute::Portal);
+        assert_eq!(x11(false, false, false, false), EscapeRoute::None);
     }
 
     #[test]
