@@ -651,9 +651,12 @@ export default class TypeWhisperExtension extends Extension {
                 (connection, result) => {
                     try {
                         connection.call_finish(result);
-                    } catch {
-                        // The app may have quit meanwhile, or not know the method.
-                        failed?.();
+                    } catch (e) {
+                        // The app may have quit meanwhile, or refuse a report it got
+                        // before it saw this extension; it then sends the menu again.
+                        // Only an app that does not know the method gets the old one.
+                        if (e.matches(Gio.DBusError, Gio.DBusError.UNKNOWN_METHOD))
+                            failed?.();
                     }
                 });
         };
