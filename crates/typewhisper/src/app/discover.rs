@@ -891,6 +891,13 @@ fn restart_with_addon(app: &Rc<App>, row: &Row) {
         app.toast(&tr("Restart TypeWhisper once the dictation is done."));
         return;
     }
+    // Quitting would drop a download and leave a removal half done.
+    if !installer::idle(app) {
+        app.toast(&tr(
+            "A plugin is being installed or removed. Restart once that is done.",
+        ));
+        return;
+    }
     let Some(application) = app.ui.window.window.application() else {
         return;
     };
