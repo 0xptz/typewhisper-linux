@@ -214,7 +214,8 @@ cloud plugins give up earlier, so that they report a slow server in their
 own words: a batch request after 25 seconds plus the audio, and a Realtime
 session after 12 seconds to open, counted from the name lookup to the
 server's acknowledgement, and 10 seconds plus the audio for the final
-transcript.
+transcript. A Realtime session it gives up on is closed at once, without
+sending the audio still waiting for a slow connection.
 
 A plugin that needs settings, such as the API key of a cloud service, gets them
 from the app over the same connection and stores nothing itself. The app keeps

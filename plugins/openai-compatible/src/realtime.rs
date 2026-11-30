@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -40,8 +40,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the server has, besides the length of the audio, to send the
 /// final transcript after the commit.
 const FINAL_TIME: Duration = Duration::from_secs(10);
-/// The longest a write to an open session may block. A session that fails
-/// ends only once its thread is back from a blocked write.
+/// The longest a write to an open session may make no progress. A session
+/// given up on does not wait for it: dropping the session shuts the
+/// connection down, which ends a blocked write at once, however slowly it
+/// was getting on and however much audio is still queued. It stays in the
+/// budget below as a margin.
 const WRITE_STALL: Duration = Duration::from_secs(5);
 // The host gives `transcription.begin`, which opens the session, the audio and
 // `transcription.end`, which waits for the final transcript, its base time
@@ -116,6 +119,10 @@ pub struct Session {
     commands: mpsc::Sender<Command>,
     result: mpsc::Receiver<Result<String, Failure>>,
     thread: Option<JoinHandle<()>>,
+    /// The session's connection, to shut it down from here. A send then
+    /// fails at once, so the session thread ends without sending the audio
+    /// still queued for it.
+    connection: TcpStream,
     /// Whisper-family sessions take one language and report none back.
     language: Option<String>,
 }
@@ -154,13 +161,15 @@ impl Session {
         let mut collector = Collector::default();
         wait_until_ready(&mut socket, &mut collector)?;
         // The session thread reads with its own timeout.
-        if let Some(stream) = connection(&mut socket) {
-            stream.deadline = None;
-            stream
-                .stream
-                .set_write_timeout(Some(WRITE_STALL))
-                .map_err(failure::network)?;
-        }
+        let Some(stream) = connection(&mut socket) else {
+            return Err(interrupted());
+        };
+        stream.deadline = None;
+        stream
+            .stream
+            .set_write_timeout(Some(WRITE_STALL))
+            .map_err(failure::network)?;
+        let connection = stream.stream.try_clone().map_err(failure::network)?;
 
         let (commands, command_rx) = mpsc::channel();
         let (result_tx, result) = mpsc::channel();
@@ -175,6 +184,7 @@ impl Session {
             commands,
             result,
             thread: Some(thread),
+            connection,
             language: if live { None } else { hints.into_iter().next() },
         })
     }
@@ -212,10 +222,14 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        // Closing the channel ends the thread at its next poll.
+        // Closing the channel ends the thread at its next poll. Queued
+        // audio would still be sent first, which on a slow uplink takes
+        // minutes, so the connection is shut down too: every send fails
+        // from now on, also one that is under way.
         let (closed, _) = mpsc::channel();
         self.commands = closed;
         if let Some(thread) = self.thread.take() {
+            let _ = self.connection.shutdown(Shutdown::Both);
             let _ = thread.join();
         }
     }
@@ -851,6 +865,39 @@ mod tests {
             ))
         );
         assert!(started.elapsed() < SHORT + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_dropped_session_does_not_send_its_queued_audio() {
+        // A server that accepts the session and then reads no more, as an
+        // uplink too slow for the audio.
+        let (done, wait) = mpsc::channel::<()>();
+        let url = local_server(move |stream| {
+            let mut socket = tungstenite::accept(stream).unwrap();
+            let _ = socket.read();
+            let ready = json!({"type": "session.updated"}).to_string();
+            socket.send(Message::Text(ready.into())).unwrap();
+            let _ = wait.recv();
+        });
+        let base = url.replace("ws://", "http://").replace("/v1/realtime", "");
+        let profile = Profile {
+            base_url: base,
+            selected_model_id: "gpt-live-transcribe".into(),
+            ..Profile::default()
+        };
+        let options = Options::default();
+        let session = Session::open(&profile, None, &options, Box::new(|_| {})).unwrap();
+        // Ten minutes of audio, far more than the socket buffers hold.
+        let second = vec![0.1_f32; SOURCE_RATE as usize];
+        for _ in 0..600 {
+            session.send_audio(second.clone());
+        }
+        // The session thread is now blocked in a write.
+        std::thread::sleep(Duration::from_secs(1));
+        let dropped = Instant::now();
+        drop(session);
+        assert!(dropped.elapsed() < Duration::from_secs(1));
+        let _ = done.send(());
     }
 
     #[test]
