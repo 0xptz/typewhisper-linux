@@ -93,7 +93,7 @@ impl Plugin {
                     .as_str()
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.model_dir());
-                let threads = params["threads"].as_i64().unwrap_or(4) as i32;
+                let threads = params["threads"].as_i64().unwrap_or(4).clamp(1, 64) as i32;
                 self.recognizer = load(&dir, threads);
                 match self.recognizer {
                     Some(_) => Ok(json!({"loadMs": started.elapsed().as_millis() as u64})),
