@@ -204,7 +204,9 @@ down, is stopped with its whole group, so a wrapper script that starts the
 engine without `exec`, and any helper the plugin started, are stopped too. A
 plugin that leaves its group with `setsid` is not. Pressing Ctrl+C in the
 terminal that started the app no longer reaches the plugins directly; they
-end when the app quits and their input closes.
+end when the app quits and their input closes. A plugin starts with SIGTTOU
+ignored, so that its log lines reach a terminal set to `stty tostop` instead
+of stopping it in the background.
 
 A plugin that needs settings, such as the API key of a cloud service, gets them
 from the app over the same connection and stores nothing itself. The app keeps

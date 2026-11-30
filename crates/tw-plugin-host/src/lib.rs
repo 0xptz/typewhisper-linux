@@ -488,15 +488,30 @@ impl PluginProcess {
             .create(data_dir)?;
         // A relative program path would be resolved after the change of directory.
         let executable = std::path::absolute(plugin.executable())?;
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .current_dir(&plugin.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             // Its own group, so that stopping it reaches every process it
             // started; see `kill_group`.
-            .process_group(0)
-            .spawn()?;
+            .process_group(0);
+        // In its own group, the plugin is in the background of a terminal
+        // the app runs in, and with `stty tostop` its first line to stderr
+        // would stop it with SIGTTOU until the watchdog kills it. Ignored,
+        // the signal stays ignored across exec, and the write goes through.
+        // SAFETY: signal() is async-signal-safe, and the closure allocates
+        // nothing.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGTTOU, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
         let input = BufWriter::new(child.stdin.take().expect("piped stdin"));
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
         let child = Arc::new(Mutex::new(Some(child)));
@@ -1329,6 +1344,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(ended(&helper));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_plugin_ignores_sigttou() {
+        let root = temp_root("sigttou");
+        let plugin = fake_plugin(
+            &root,
+            "grep SigIgn /proc/$$/status > ignored\n\
+             cat initialize.frame\nexec cat > /dev/null",
+            &[("initialize.frame", response(1, json!({})))],
+        );
+        let (process, _) = start_fake(&plugin, &root, FAST).unwrap();
+        let line = std::fs::read_to_string(plugin.dir.join("ignored")).unwrap();
+        let mask =
+            u64::from_str_radix(line.trim().trim_start_matches("SigIgn:").trim(), 16).unwrap();
+        assert_ne!(mask & (1 << (libc::SIGTTOU - 1)), 0, "{line}");
+        drop(process);
         let _ = std::fs::remove_dir_all(root);
     }
 
