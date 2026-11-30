@@ -5,8 +5,9 @@
 export TYPEWHISPER_PLUGIN_PATH="$APPDIR/usr/lib/typewhisper/plugins${TYPEWHISPER_PLUGIN_PATH:+:$TYPEWHISPER_PLUGIN_PATH}"
 
 # linuxdeploy-plugin-gtk's hook, which runs before this one, forces X11 and a
-# GTK theme. TypeWhisper needs Wayland for its portals and the layer-shell
-# overlay, and libadwaita styles itself.
+# GTK theme. TypeWhisper must use the session's own backend: Wayland for the
+# portals and the layer-shell overlay, X11 in X11 sessions, where it grabs keys
+# and pastes itself. libadwaita styles itself.
 unset GDK_BACKEND GTK_THEME
 
 # The desktop portals accept the app ID only when a .desktop file of that name

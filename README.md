@@ -5,7 +5,9 @@
 A native Linux app for TypeWhisper: dictate into any app with a global shortcut,
 with local or cloud speech models, and transform the text with workflows. It is
 written in Rust with GTK 4 and libadwaita and uses the XDG desktop portals, so it
-runs on GNOME and KDE Plasma under Wayland and inside Flatpak.
+runs on GNOME and KDE Plasma under Wayland and inside Flatpak. In X11 sessions,
+such as Cinnamon, MATE and XFCE, it does without the portals and talks to the X
+server itself.
 
 **Status: early development.** The app dictates: hold or tap a global shortcut,
 speak, and a local speech engine transcribes on the CPU and pastes the text into
@@ -70,18 +72,25 @@ The Flatpak sandbox does not see the desktop's sound themes, so it offers only t
 app's own sounds and the user's files.
 
 Each hotkey of the macOS app is its own global shortcut: hybrid, push-to-talk and
-toggle, cancel, and copying or pasting the last transcription. On GNOME and KDE
-Plasma the desktop assigns the keys. Only hybrid suggests one, Ctrl+Alt+D; the
+toggle, cancel, and copying or pasting the last transcription. In Wayland
+sessions of GNOME and KDE Plasma the desktop assigns the keys. Only hybrid suggests one, Ctrl+Alt+D; the
 Hotkeys page shows the keys and opens the desktop's settings for them. Esc cancels a running dictation as on macOS:
 on GNOME through the GNOME Shell extension, on other desktops through a second
 portal session that holds Esc only while the dictation runs. Pausing the hotkeys
 from the status menu frees their keys until they are resumed.
 
 X11 sessions, such as Cinnamon, MATE and XFCE, have neither the RemoteDesktop nor
-the GlobalShortcuts portal. There the app does without them: it puts the text on
+the GlobalShortcuts portal. There the app does without them, in every X11
+session, Plasma on X11 and GNOME on Xorg included: it puts the text on
 the clipboard itself, presses the paste keys through the XTEST extension and
 grabs its keys on the X server, from the first start on, without a setup step.
-Hybrid starts with Ctrl+Alt+D and Esc cancels a running dictation. As the desktop
+Hybrid starts with Ctrl+Alt+D. Esc cancels a running dictation through the app's
+own grab of Esc, which needs no GNOME Shell extension and also works while a
+push-to-talk key is held; if another app holds Esc, Advanced says so. An X11
+session always binds every hotkey and remembers its state apart from the
+portal's, so a hotkey declined in the desktop's dialog under Wayland still works
+under X11, and an X11 login does not make the dialog appear at the next Wayland
+one. As the desktop
 has no settings for the app's keys, the Hotkeys page records them, as on macOS:
 each hotkey can have one or more keys, a click on a key records another in its
 place, and a key that another hotkey had moves to the new one. A hotkey with
@@ -109,7 +118,7 @@ were decided and done is in [docs/x11-2026-11.md](docs/x11-2026-11.md).
 | Path | Contents |
 | --- | --- |
 | `crates/typewhisper` | The GTK 4 and libadwaita app, the indicator overlay on KDE Plasma and other compositors with wlr-layer-shell, the tray icon, and the KWin script that reports the focused app |
-| `crates/tw-platform` | Desktop services: microphone capture, sounds, audio ducking and media pause, global shortcuts, pasting through the portals, plugin secrets in the desktop's keyring |
+| `crates/tw-platform` | Desktop services: microphone capture, sounds, audio ducking and media pause, global shortcuts, pasting through the portals, and in X11 sessions the clipboard, pasting through XTEST and key grabs; plugin secrets in the desktop's keyring |
 | `crates/tw-formats` | Formats shared with the macOS, Windows and iOS apps, with conformance tests against fixtures written by the Mac app |
 | `crates/tw-plugin-protocol` | Wire protocol between the app and plugin processes |
 | `crates/tw-plugin-host` | Finds installed plugins, starts them and calls them |
@@ -121,7 +130,7 @@ were decided and done is in [docs/x11-2026-11.md](docs/x11-2026-11.md).
 | `plugins/openai-compatible` | Any server with OpenAI's API (LM Studio, Ollama, vLLM, OpenAI, Azure): transcription in batch or over the Realtime WebSocket, and language models |
 | `gnome-shell-extension` | Indicator overlay, status menu and focused-app reporting on GNOME |
 | `packaging` | Flatpak manifest, desktop file, AppStream metadata |
-| `tools` | Headless VM sessions, probes for portal behaviour, Flatpak helpers |
+| `tools` | Headless VM sessions, probes for portal and X11 behaviour, Flatpak helpers, the AppImage build |
 
 ## Translations
 
@@ -199,8 +208,9 @@ tools/appimage/build-appimage.sh
 target/appimage/TypeWhisper-*.AppImage
 ```
 
-It runs on distributions with GTK 4.18 and a glibc at least as new as Ubuntu
-26.04's. On its first start it writes `~/.local/share/applications/com.typewhisper.TypeWhisper.desktop`
+GTK 4 and libadwaita are inside, but glibc is not, so it runs only on
+distributions whose glibc is at least as new as Ubuntu 26.04's (2.43). Ubuntu
+24.04 and Linux Mint 22 (glibc 2.39) cannot start it; use the Flatpak there. On its first start it writes `~/.local/share/applications/com.typewhisper.TypeWhisper.desktop`
 pointing at itself, which the portals need, unless another installation already
 has that file.
 

@@ -1344,6 +1344,10 @@ msgstr "デスクトップが Esc でのキャンセルにキーを割り当て�
 msgid "Another shortcut in the desktop's keyboard settings uses Esc. Free Esc there to cancel with it; the Cancel hotkey still cancels."
 msgstr "デスクトップのキーボード設定で別のショートカットが Esc を使っています。そこで Esc を解除すると Esc でキャンセルできます。「キャンセル」のホットキーでは引き続きキャンセルできます。"
 
+#: crates/typewhisper/src/pages/advanced.rs
+msgid "Another app uses Esc. Close it to cancel with Esc; the Cancel hotkey still cancels."
+msgstr "別のアプリが Esc を使っています。そのアプリを閉じると Esc でキャンセルできます。「キャンセル」のホットキーでは引き続きキャンセルできます。"
+
 #: crates/typewhisper/src/pages/dictation.rs
 msgid "Default Engine"
 msgstr "デフォルトエンジン"
