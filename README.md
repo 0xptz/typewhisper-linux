@@ -37,7 +37,9 @@ and the log says why. Pastes and copies run one after another, so a copy made
 during a paste lands after the paste's restore, and through the portals no second
 session uses up the one-time approval token or opens the desktop's dialog again.
 The app hands the desktop restored content without blocking: a type it has not
-read within 5 seconds is given up.
+read within 5 seconds is given up. Through the portals, a type starts only while
+the restore still has those 5 seconds left; a later request gets an error rather
+than part of the content.
 
 In X11 sessions, content on the clipboard belongs to the app that put it there and
 goes away with it. So when the app quits while it holds the clipboard, after a copy,
