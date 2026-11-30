@@ -49,6 +49,12 @@ settings daemon). Quitting in the middle of a paste with "Preserve clipboard con
 on leaves the clipboard empty: the dictation is not meant to stay, and its previous
 content was not put back yet.
 
+An X11 paste is over as soon as the app in front has fetched the text, rather
+than after a fixed wait, so the next dictation can start at once. With "Preserve
+clipboard content" on, the previous content comes back once that app has fetched
+nothing more for 150 ms; further fetches put that off up to 400 ms after the
+paste keys.
+
 For every dictation the log gets one line with numbers only, such as
 `typewhisper: dictation timing: audio=14024 model_wait=0 decode=309 stop_to_text=522 stop_to_end=616`:
 the recording's length, the wait for a model that loads again, the engine's time,
