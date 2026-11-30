@@ -43,7 +43,9 @@ content was not put back yet.
 On quitting, the app gives back what it changed in other programs: ducked volumes,
 paused players, the KWin script and its global shortcuts, and the clipboard as above.
 It does so also when it is ended with SIGTERM, SIGINT (Ctrl+C) or SIGHUP, but not
-with SIGKILL, which `flatpak kill` sends.
+with SIGKILL, which `flatpak kill` sends. A signal it was started to ignore stays
+ignored, so the AppImage keeps running under `nohup` after its terminal closes;
+`flatpak run` does not pass such a setting on to the app.
 
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell
@@ -199,6 +201,20 @@ dictate with it instead of Parakeet, or Groq with your Groq API key. For a
 server with OpenAI's API, such as LM Studio, Ollama or vLLM, add a profile
 under OpenAI Compatible, then pick OpenAI Compatible and the profile under
 Engine.
+
+AppImage, with all four plugins inside, built in an Ubuntu 26.04 container
+through Docker or Podman (or with `--host` on a system with the dependencies above):
+
+```sh
+tools/appimage/build-appimage.sh
+target/appimage/TypeWhisper-*.AppImage
+```
+
+GTK 4 and libadwaita are inside, but glibc is not, so it runs only on
+distributions whose glibc is at least as new as Ubuntu 26.04's (2.43). Ubuntu
+24.04 and Linux Mint 22 (glibc 2.39) cannot start it; use the Flatpak there. On its first start it writes `~/.local/share/applications/com.typewhisper.TypeWhisper.desktop`
+pointing at itself, which the portals need, unless another installation already
+has that file.
 
 Flatpak:
 
