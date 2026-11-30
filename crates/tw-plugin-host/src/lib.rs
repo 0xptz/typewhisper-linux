@@ -33,7 +33,7 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde_json::{Value, json};
 use tw_plugin_protocol::{
     CAPABILITY_SETTINGS, Frame, Manifest, PROTOCOL_VERSION, PluginSettings, SETTINGS_UPDATE,
-    SpokenLanguages, TranscriptionOptions, read_frame, write_frame,
+    SpokenLanguages, TranscriptionOptions, is_valid_plugin_id, read_frame, write_frame,
 };
 
 /// Mount point of the `com.typewhisper.TypeWhisper.Plugin` extension point.
@@ -202,6 +202,16 @@ pub fn discover(dirs: &[(PathBuf, Origin)], host: Host<'_>) -> Vec<InstalledPlug
             if manifest.protocol_version < PROTOCOL_VERSION || !is_inside(&manifest.executable) {
                 continue;
             }
+            // The ID names the plugin's data folder, which the app creates and
+            // removes, so `../x` or `/home` would reach outside it.
+            if !is_valid_plugin_id(&manifest.id) {
+                eprintln!(
+                    "typewhisper: skipping the plugin in {}: its ID {:?} is no plain name",
+                    dir.display(),
+                    manifest.id
+                );
+                continue;
+            }
             let candidate = InstalledPlugin {
                 incompatible: host.incompatibility(&manifest),
                 manifest,
@@ -239,21 +249,64 @@ fn prefer(candidate: &InstalledPlugin, existing: &InstalledPlugin) -> bool {
     }
 }
 
-/// Compares dotted numeric versions; missing or non-numeric parts count as 0.
+/// Compares versions such as `1.10.0`, part by part as numbers; missing or
+/// non-numeric parts count as 0. As in Semantic Versioning, build metadata
+/// after `+` is ignored, and a pre-release such as `1.0.0-beta.2` comes
+/// before its release, its own parts compared as numbers when both are, and
+/// otherwise as text.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let split = |v: &str| {
+        let v = v.split_once('+').map_or(v, |(v, _)| v);
+        match v.split_once('-') {
+            Some((core, pre)) => (core.to_owned(), Some(pre.to_owned())),
+            None => (v.to_owned(), None),
+        }
+    };
+    let ((a_core, a_pre), (b_core, b_pre)) = (split(a.trim()), split(b.trim()));
     let parse = |v: &str| {
         v.split('.')
             .map(|p| p.parse::<u64>().unwrap_or(0))
             .collect::<Vec<_>>()
     };
-    let (a, b) = (parse(a), parse(b));
-    for i in 0..a.len().max(b.len()) {
-        match a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)) {
+    let (a_parts, b_parts) = (parse(&a_core), parse(&b_core));
+    for i in 0..a_parts.len().max(b_parts.len()) {
+        match a_parts
+            .get(i)
+            .unwrap_or(&0)
+            .cmp(b_parts.get(i).unwrap_or(&0))
+        {
             Ordering::Equal => continue,
             other => return other,
         }
     }
-    Ordering::Equal
+    match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(a), Some(b)) => compare_pre_releases(&a, &b),
+    }
+}
+
+/// Semantic Versioning's order of pre-releases: numbers below words, a
+/// shorter list below a longer one that starts the same.
+fn compare_pre_releases(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.split('.'), b.split('.'));
+    loop {
+        let order = match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => x.cmp(y),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -970,6 +1023,50 @@ mod tests {
     fn compares_versions_numerically() {
         assert_eq!(compare_versions("1.10.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
+        // Pre-releases come before their release, and in order.
+        assert_eq!(compare_versions("1.0.0-beta.2", "1.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-beta.2", "0.9.0"), Ordering::Greater);
+        assert_eq!(
+            compare_versions("1.0.0-beta.10", "1.0.0-beta.2"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-beta"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-alpha.1"),
+            Ordering::Less
+        );
+        assert_eq!(compare_versions("1.0.0-1", "1.0.0-alpha"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0+build.5", "1.0.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn skips_plugin_ids_that_are_no_folder_names() {
+        let root = temp_root("ids");
+        for (folder, id) in [
+            ("a", "../../escape"),
+            ("b", "/home"),
+            ("c", ".."),
+            ("d", ""),
+        ] {
+            write_manifest(
+                &root,
+                folder,
+                json!({
+                    "id": id, "name": "Example", "version": "1.0.0", "protocolVersion": 1,
+                    "minHostVersion": "0.1.0", "executable": "bin/plugin",
+                    "categories": ["transcription"], "locality": "local",
+                    "architectures": ["x64", "arm64"]
+                }),
+            );
+        }
+        write_plugin(&root, "e", "1.0.0", "bin/plugin");
+        let found = discover(&[(root.clone(), Origin::Catalog)], HOST);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].manifest.id, "com.typewhisper.example");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Short limits for the fake plugins. `quick` still leaves them time to start

@@ -26,7 +26,7 @@ pub mod x11;
 /// The D-Bus library the portal types use, for callers that hold a connection.
 pub use ashpd::zbus;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// `$XDG_STATE_HOME/typewhisper`, created on first use for the user alone.
 pub fn state_dir() -> std::io::Result<PathBuf> {
@@ -153,7 +153,23 @@ pub fn plugin_data_dir(plugin_id: &str) -> std::io::Result<PathBuf> {
 
 /// Where [`plugin_data_dir`] is, without creating it, such as to remove it.
 pub fn plugin_data_path(plugin_id: &str) -> std::io::Result<PathBuf> {
-    Ok(data_dir()?.join(PLUGIN_DATA).join(plugin_id))
+    Ok(data_dir()?
+        .join(PLUGIN_DATA)
+        .join(plugin_folder_name(plugin_id)?))
+}
+
+/// The plugin ID as one folder name. The plugin host only runs plugins with
+/// plain IDs; this keeps any other ID, such as `../x` or `/home`, from naming
+/// a folder outside `plugin-data` all the same.
+fn plugin_folder_name(plugin_id: &str) -> std::io::Result<&str> {
+    let mut parts = Path::new(plugin_id).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(_)), None) if !plugin_id.starts_with('.') => Ok(plugin_id),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("the plugin ID {plugin_id:?} is no folder name"),
+        )),
+    }
 }
 
 /// Makes the app's folders, and the files right in them, the user's alone.
@@ -217,6 +233,17 @@ fn app_dir(base: &Path) -> std::io::Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_plugin_folders_only_by_plain_ids() {
+        assert_eq!(
+            super::plugin_folder_name("com.typewhisper.groq").unwrap(),
+            "com.typewhisper.groq"
+        );
+        for id in ["../x", "a/b", "/abs", "", ".", "..", ".hidden"] {
+            assert!(super::plugin_folder_name(id).is_err(), "{id:?}");
+        }
+    }
+
     #[test]
     fn sees_an_ignored_signal() {
         // SIGURG is ignored by default and nothing in the tests handles it.
