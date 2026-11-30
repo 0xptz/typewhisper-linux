@@ -475,6 +475,16 @@ impl Capture {
         Duration::from_millis(self.since_start().saturating_sub(last))
     }
 
+    /// Whether the stream has delivered nothing for `limit`, or for
+    /// `starting` since its opening while its first chunk has not come.
+    fn stalled(&self, limit: Duration, starting: Duration) -> bool {
+        let limit = match self.last_chunk.load(Ordering::Relaxed) {
+            NO_CHUNK => starting,
+            _ => limit,
+        };
+        self.quiet_for() > limit
+    }
+
     /// Passes one chunk to the ring or the recording.
     fn deliver(&self, chunk: &[f32]) -> Flow {
         let mut holder = self.holder();
@@ -747,10 +757,10 @@ impl OpenMicrophone {
         self.capture.failure()
     }
 
-    /// Whether the stream has delivered nothing for `limit`, counted from its
-    /// opening when it never did.
-    pub fn stalled(&self, limit: Duration) -> bool {
-        self.capture.quiet_for() > limit
+    /// Whether the stream has delivered nothing for `limit`, or for
+    /// `starting` since its opening while its first chunk has not come.
+    pub fn stalled(&self, limit: Duration, starting: Duration) -> bool {
+        self.capture.stalled(limit, starting)
     }
 }
 
@@ -1140,5 +1150,22 @@ mod tests {
                 .claim(SharedGain::default(), |_: &[f32]| {})
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_stream_gets_longer_for_its_first_chunk() {
+        let limit = Duration::from_secs(1);
+        let starting = Duration::from_secs(5);
+        // Opened three seconds ago, as a headset that changes its profile.
+        let mut capture = open_capture();
+        let opened = Instant::now().checked_sub(Duration::from_secs(3)).unwrap();
+        Arc::get_mut(&mut capture).unwrap().started = opened;
+        assert!(!capture.stalled(limit, starting));
+        assert!(capture.stalled(limit, Duration::from_secs(2)));
+        // Once audio flows, the shorter limit counts from the last chunk.
+        capture.deliver(&[0.0; CHUNK_SAMPLES]);
+        assert!(!capture.stalled(limit, starting));
+        capture.last_chunk.store(0, Ordering::Relaxed);
+        assert!(capture.stalled(limit, starting));
     }
 }
