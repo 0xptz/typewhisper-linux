@@ -303,7 +303,8 @@ fn check(app: &Rc<App>) {
     let Some(armed) = preroll.armed.as_ref() else {
         return;
     };
-    // A recording that has the stream ends with its failure by itself.
+    // A recording that has the stream ends with its failure: the level
+    // timer of the dictation sees it and stops the dictation.
     let failure = armed.microphone.failure().or_else(|| {
         (!recording && armed.microphone.stalled(STALL_LIMIT))
             .then(|| "no audio for a second".to_owned())
