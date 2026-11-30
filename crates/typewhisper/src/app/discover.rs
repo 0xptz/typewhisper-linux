@@ -50,6 +50,8 @@ pub(super) struct Discover {
     catalog: Option<Catalog>,
     /// The catalog is the cached copy from then, as the server failed.
     stale: Option<SystemTime>,
+    /// When the server last gave the catalog.
+    fetched_at: Option<SystemTime>,
     /// Why there is no catalog.
     error: Option<LoadError>,
     loading: bool,
@@ -108,6 +110,7 @@ impl Discover {
             cache,
             catalog: None,
             stale: None,
+            fetched_at: None,
             error: None,
             loading: false,
             loaded_at: None,
@@ -435,6 +438,7 @@ fn loaded_catalog(app: &Rc<App>, loaded: Loaded) {
         let (catalog, stale, error) = match loaded {
             Loaded::Fresh(catalog) => {
                 discover.icons.retry_failed();
+                discover.fetched_at = Some(SystemTime::now());
                 (Some(catalog), None, None)
             }
             Loaded::Cached {
@@ -462,11 +466,23 @@ fn loaded_catalog(app: &Rc<App>, loaded: Loaded) {
             discover.stale = stale;
             discover.error = error;
         } else if error.is_some() {
-            discover.stale = discover.stale.or(Some(SystemTime::now()));
+            let now = SystemTime::now();
+            discover.stale = Some(kept_since(discover.stale, discover.fetched_at, now));
         }
     }
     refresh(app);
     probe(app);
+}
+
+/// The date of the catalog that stays after a failure without a copy: that
+/// of the copy if it is one, else when the server last gave it. A catalog
+/// read at startup has no date, so it counts from `now`.
+fn kept_since(
+    stale: Option<SystemTime>,
+    fetched_at: Option<SystemTime>,
+    now: SystemTime,
+) -> SystemTime {
+    stale.or(fetched_at).unwrap_or(now)
 }
 
 /// One line per attempt.
@@ -1412,6 +1428,20 @@ mod tests {
         assert!(!may_restart(Phase::Idle, true, false));
         // A recording from Recovery is being transcribed.
         assert!(!may_restart(Phase::Idle, false, true));
+    }
+
+    #[test]
+    fn dates_a_kept_catalog_from_when_it_was_fetched() {
+        let at = |seconds| SystemTime::UNIX_EPOCH + Duration::from_secs(seconds);
+        let (copy, fetched, now) = (at(100), at(200), at(300));
+        // A catalog the server gave earlier keeps that date, not the time
+        // of the failure.
+        assert_eq!(kept_since(None, Some(fetched), now), fetched);
+        // A copy shown already keeps its own date, at every failure.
+        assert_eq!(kept_since(Some(copy), Some(fetched), now), copy);
+        assert_eq!(kept_since(Some(copy), None, now), copy);
+        // The date of a catalog read at startup is not known.
+        assert_eq!(kept_since(None, None, now), now);
     }
 
     #[test]
