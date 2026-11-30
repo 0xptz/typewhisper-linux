@@ -23,6 +23,7 @@ mod silence;
 mod sounds;
 mod status_menu;
 mod terminals;
+mod timing;
 mod tray;
 mod waveform;
 mod window;

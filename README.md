@@ -49,6 +49,14 @@ settings daemon). Quitting in the middle of a paste with "Preserve clipboard con
 on leaves the clipboard empty: the dictation is not meant to stay, and its previous
 content was not put back yet.
 
+For every dictation the log gets one line with numbers only, such as
+`typewhisper: dictation timing: audio=14024 model_wait=0 decode=309 stop_to_text=522 stop_to_end=616`:
+the recording's length, the wait for a model that loads again, the engine's time,
+and the milliseconds from the end of the recording to the text and to the end of
+the dictation. Each model load logs `typewhisper: model load timing: load=<ms>`.
+They are worth adding to a report about slow dictations; the log is in the
+journal or `~/.xsession-errors`, or on the terminal of `flatpak run`.
+
 On quitting, the app gives back what it changed in other programs: ducked volumes,
 paused players, the KWin script and its global shortcuts, and the clipboard as above.
 It does so also when it is ended with SIGTERM, SIGINT (Ctrl+C) or SIGHUP, but not
