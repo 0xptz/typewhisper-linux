@@ -16,6 +16,8 @@ use async_io::Timer;
 use futures_util::future;
 use wl_clipboard_rs::{copy, paste};
 
+use crate::insert::Unread;
+
 /// The clipboard content, one entry per MIME type, in the order offered.
 pub type Snapshot = Vec<(String, Vec<u8>)>;
 
@@ -48,8 +50,14 @@ pub async fn available() -> bool {
     *AVAILABLE.get_or_init(|| found)
 }
 
-/// Reads every type the clipboard offers. `Some(empty)` for an empty clipboard,
-/// `None` when a type cannot be read in full within `timeout` and `limit` bytes.
+/// Reads the types the clipboard offers in [`crate::insert::read_order`],
+/// `limit` bytes at most, but not the images encoded from an `image/png` it
+/// read (see [`crate::insert::skips`]). `Some(empty)` for an empty clipboard. A type
+/// whose read fails or that does not fit in what is left of `limit` is left
+/// out as a whole, so a restored clipboard may lack a rich format.
+/// Data-control has no refusal: an owner that refuses sends nothing, which
+/// counts as empty content. `None`, so that nothing is restored, when the
+/// read does not finish within `timeout` or no type could be read.
 pub async fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
     let deadline = std::time::Instant::now() + timeout;
     unblock(move || {
@@ -59,52 +67,73 @@ pub async fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
             Err(paste::Error::ClipboardEmpty | paste::Error::NoSeats) => return Some(Vec::new()),
             Err(_) => return None,
         };
-        let mut saved = Snapshot::new();
+        if mimes.is_empty() {
+            return Some(Vec::new());
+        }
+        let names: Vec<&str> = mimes.iter().map(String::as_str).collect();
+        let mut saved = Vec::new();
         let mut total = 0u64;
-        for mime in mimes {
-            let (pipe, _) = paste::get_contents(
+        let mut png_read = false;
+        for index in crate::insert::read_order(&names) {
+            let mime = &mimes[index];
+            if crate::insert::skips(mime, png_read) {
+                continue;
+            }
+            let read = paste::get_contents(
                 regular,
                 paste::Seat::Unspecified,
-                paste::MimeType::Specific(&mime),
+                paste::MimeType::Specific(mime),
             )
-            .ok()?;
-            let bytes = read_until(pipe, limit - total, deadline)?;
-            total += bytes.len() as u64;
-            if total > limit {
-                return None;
+            .map_err(|_| Unread::Failed)
+            .and_then(|(pipe, _)| read_until(pipe, limit - total, deadline));
+            match read {
+                Ok(bytes) => {
+                    total += bytes.len() as u64;
+                    png_read |= mime.eq_ignore_ascii_case(crate::insert::PNG);
+                    saved.push((index, mime.clone(), bytes));
+                }
+                Err(Unread::Failed | Unread::TooLarge) => {
+                    eprintln!("typewhisper: the clipboard is restored without {mime}");
+                }
+                // A hung owner would cost the timeout once per type.
+                Err(Unread::Unfinished) => return None,
             }
-            saved.push((mime, bytes));
         }
-        Some(saved)
+        // Restoring nothing would empty a clipboard that has content.
+        (!saved.is_empty()).then(|| crate::insert::in_offer_order(saved))
     })
     .await
     .flatten()
 }
 
-/// Reads a transfer pipe to its end. `None` when it holds more than `limit`
-/// bytes or does not finish by `deadline`; the pipe is closed either way, so an
-/// owner that never finishes cannot keep this thread or its descriptor.
+/// Reads a transfer pipe to its end, `limit` bytes at most, by `deadline`.
+/// The pipe is closed either way, so an owner that never finishes cannot
+/// keep this thread or its descriptor.
 fn read_until(
     pipe: impl Into<std::os::fd::OwnedFd>,
     limit: u64,
     deadline: std::time::Instant,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, Unread> {
     use futures_util::AsyncReadExt;
     let file = std::fs::File::from(pipe.into());
-    let reader = async_io::Async::new(file).ok()?;
+    let reader = async_io::Async::new(file).map_err(|_| Unread::Failed)?;
     async_io::block_on(async {
         let mut bytes = Vec::new();
-        let complete = {
+        {
             // One byte more than the limit shows that the content is too large.
             let mut limited = reader.take(limit + 1);
             let read = limited.read_to_end(&mut bytes);
             futures_util::pin_mut!(read);
-            matches!(
-                future::select(read, Timer::at(deadline)).await,
-                future::Either::Left((Ok(_), _))
-            )
-        };
-        (complete && bytes.len() as u64 <= limit).then_some(bytes)
+            match future::select(read, Timer::at(deadline)).await {
+                future::Either::Left((Ok(_), _)) => {}
+                future::Either::Left((Err(_), _)) => return Err(Unread::Failed),
+                future::Either::Right(_) => return Err(Unread::Unfinished),
+            }
+        }
+        if bytes.len() as u64 > limit {
+            return Err(Unread::TooLarge);
+        }
+        Ok(bytes)
     })
 }
 
@@ -186,7 +215,7 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         assert_eq!(
             read_until(reader, 100, deadline).as_deref(),
-            Some(&b"hello"[..])
+            Ok(&b"hello"[..])
         );
     }
 
@@ -196,7 +225,7 @@ mod tests {
         writer.write_all(b"partial").unwrap();
         let started = Instant::now();
         let deadline = started + Duration::from_millis(100);
-        assert_eq!(read_until(reader, 100, deadline), None);
+        assert_eq!(read_until(reader, 100, deadline), Err(Unread::Unfinished));
         assert!(started.elapsed() < Duration::from_secs(1));
         drop(writer);
     }
@@ -207,6 +236,6 @@ mod tests {
         writer.write_all(b"0123456789").unwrap();
         drop(writer);
         let deadline = Instant::now() + Duration::from_secs(2);
-        assert_eq!(read_until(reader, 5, deadline), None);
+        assert_eq!(read_until(reader, 5, deadline), Err(Unread::TooLarge));
     }
 }

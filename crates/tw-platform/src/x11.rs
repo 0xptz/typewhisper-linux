@@ -6,9 +6,19 @@
 //! the root window. So in an X11 session the app does these itself:
 //!
 //! - [`offer`] owns the `CLIPBOARD` selection and answers the requests for
-//!   it from a thread of its own, until another client takes it over.
-//! - [`snapshot`] reads every type the clipboard holds, to restore it after a
-//!   paste, as the portal and data-control paths do.
+//!   it from a thread of its own, until another client takes it over. A
+//!   dictation that is only on the clipboard for the paste carries
+//!   `x-kde-passwordManagerHint`, which keeps it out of the histories of
+//!   Klipper, CopyQ and GPaste.
+//!   Content larger than [`INCR_CHUNK`] goes in pieces through the INCR
+//!   protocol of ICCCM 2.7.2, and a request for `MULTIPLE` fetches several
+//!   types at once, as clipboard managers do.
+//! - [`snapshot`] reads the types the clipboard holds, to restore them after a
+//!   paste, as the portal and data-control paths do. It reads INCR transfers
+//!   too, and leaves out the copies a toolkit encodes from an image it also
+//!   offers as `image/png` (see [`crate::insert::read_order`]).
+//! - [`hand_off`] asks the desktop's clipboard manager to take over what the
+//!   app offers before it quits (SAVE_TARGETS), so that it outlives the app.
 //! - [`press_paste`] presses Ctrl+V or Ctrl+Shift+V through XTEST.
 //! - [`Grabs`] grabs the hotkeys' keys, follows changes of the keymap and
 //!   reports their presses and releases.
@@ -16,6 +26,7 @@
 //! The calls block; [`unblock`] runs them off the main thread.
 
 use std::collections::HashSet;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,8 +35,9 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::protocol::Event;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
-    self, Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
-    GrabMode, ModMask, PropMode, SelectionNotifyEvent, Window, WindowClass,
+    self, Atom, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt as _,
+    CreateWindowAux, EventMask, GrabMode, ModMask, PropMode, Property, SelectionNotifyEvent,
+    Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
@@ -40,17 +52,30 @@ const XK_SHIFT_L: u32 = 0xffe1;
 const XK_V: u32 = 0x76;
 /// Gap between the faked key events, as the portal path keeps.
 const KEY_GAP: Duration = Duration::from_millis(20);
-/// How long a poll waits before it looks again.
-const POLL: Duration = Duration::from_millis(5);
+/// The longest [`next_event`] sleeps before it looks at x11rb's queue again.
+const WAKE: Duration = Duration::from_millis(100);
+/// Content up to this size goes in one property, larger content in pieces of
+/// this size (INCR), as GTK sends them.
+pub const INCR_CHUNK: usize = 256 * 1024;
+/// How long a requestor may take to fetch one piece of an INCR transfer
+/// before the app gives the transfer up, as Qt waits.
+const SEND_IDLE: Duration = Duration::from_secs(5);
 /// Clipboard types that are no content, which a snapshot leaves out.
-const NOT_CONTENT: &[&str] = &[
+/// `PIXMAP`, `BITMAP`, `DRAWABLE` and `COLORMAP` are IDs of the owner's
+/// resources, which point at nothing once that owner is gone.
+const NOT_CONTENT: [&str; 12] = [
     "TARGETS",
     "TIMESTAMP",
     "MULTIPLE",
     "SAVE_TARGETS",
+    "TARGET_SIZES",
     "DELETE",
     "INSERT_SELECTION",
     "INSERT_PROPERTY",
+    "PIXMAP",
+    "BITMAP",
+    "DRAWABLE",
+    "COLORMAP",
 ];
 
 /// Whether the app runs in an X11 session: an X display and no Wayland one.
@@ -97,6 +122,7 @@ fn failed(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+#[cfg(test)]
 fn intern(connection: &RustConnection, name: &str) -> Result<Atom, String> {
     Ok(connection
         .intern_atom(false, name.as_bytes())
@@ -104,6 +130,41 @@ fn intern(connection: &RustConnection, name: &str) -> Result<Atom, String> {
         .reply()
         .map_err(failed)?
         .atom)
+}
+
+/// Interns `names` with one round trip for all of them.
+fn intern_all<const N: usize>(
+    connection: &RustConnection,
+    names: [&str; N],
+) -> Result<[Atom; N], String> {
+    let cookies = names.map(|name| connection.intern_atom(false, name.as_bytes()));
+    let mut atoms = [NONE; N];
+    for (atom, cookie) in atoms.iter_mut().zip(cookies) {
+        *atom = cookie.map_err(failed)?.reply().map_err(failed)?.atom;
+    }
+    Ok(atoms)
+}
+
+/// The next event, or `None` once `until` has passed. Looks at what x11rb
+/// has queued first, then sleeps in poll(2) on the socket. Only for the
+/// app's private connections, which no other thread reads.
+fn next_event(connection: &RustConnection, until: Instant) -> Result<Option<Event>, String> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    loop {
+        if let Some(event) = connection.poll_for_event().map_err(failed)? {
+            return Ok(Some(event));
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        let timeout = Timespec::try_from(left.min(WAKE)).map_err(failed)?;
+        let mut fds = [PollFd::new(connection.stream(), PollFlags::IN)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => {}
+            Err(error) => return Err(failed(error)),
+        }
+    }
 }
 
 /// A window of the app's own that never shows, to own the clipboard, receive
@@ -245,25 +306,34 @@ pub fn press_paste(keys: PasteKeys) -> Result<(), String> {
 
 /// One type the clipboard holds: what a requestor asks for (`target`), the
 /// type and format of the answer, and the answer itself.
+///
+/// The bytes are shared: an INCR transfer keeps its own handle on them, also
+/// after the offer changed, and restoring copies nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     target: Atom,
     type_: Atom,
     format: u8,
-    data: Vec<u8>,
+    data: Arc<[u8]>,
 }
 
 /// What the clipboard held before a paste. Empty when nobody owned it.
 pub type Snapshot = Vec<Item>;
 
-/// The text types the app offers, as GTK and Qt ask for them.
-fn text_items(server: &Server, text: &str) -> Vec<Item> {
+/// What tells clipboard managers with a history (Klipper, CopyQ, GPaste) not
+/// to keep the content, as wl-clipboard-rs sets it on Wayland.
+const PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
+
+/// The text types the app offers, as GTK and Qt ask for them, and with
+/// `sensitive` the hint that keeps the text out of clipboard histories.
+fn text_items(server: &Server, text: &str, sensitive: bool) -> Vec<Item> {
     let atoms = &server.atoms;
+    let bytes: Arc<[u8]> = Arc::from(text.as_bytes());
     let utf8 = |target| Item {
         target,
         type_: atoms.utf8_string,
         format: 8,
-        data: text.as_bytes().to_vec(),
+        data: Arc::clone(&bytes),
     };
     let mut items = vec![
         utf8(atoms.utf8_string),
@@ -271,24 +341,33 @@ fn text_items(server: &Server, text: &str) -> Vec<Item> {
             target: atoms.text_plain_utf8,
             type_: atoms.text_plain_utf8,
             format: 8,
-            data: text.as_bytes().to_vec(),
+            data: Arc::clone(&bytes),
         },
         utf8(atoms.text),
     ];
     // STRING is Latin-1; text beyond it goes as UTF8_STRING only.
-    let latin1: Option<Vec<u8>> = text.chars().map(|c| u8::try_from(c).ok()).collect();
+    let latin1: Option<Arc<[u8]>> = text.chars().map(|c| u8::try_from(c).ok()).collect();
     if let Some(latin1) = latin1 {
         items.push(Item {
             target: AtomEnum::STRING.into(),
             type_: AtomEnum::STRING.into(),
             format: 8,
-            data: latin1.clone(),
+            data: Arc::clone(&latin1),
         });
         items.push(Item {
             target: atoms.text_plain,
             type_: atoms.text_plain,
             format: 8,
             data: latin1,
+        });
+    }
+    if sensitive {
+        // As Qt serves any MIME type: the type is the target.
+        items.push(Item {
+            target: atoms.password_hint,
+            type_: atoms.password_hint,
+            format: 8,
+            data: Arc::from(&b"secret"[..]),
         });
     }
     items
@@ -299,27 +378,113 @@ struct Atoms {
     targets: Atom,
     timestamp: Atom,
     incr: Atom,
+    multiple: Atom,
+    atom_pair: Atom,
+    save_targets: Atom,
+    null: Atom,
     utf8_string: Atom,
     text: Atom,
     text_plain: Atom,
     text_plain_utf8: Atom,
+    password_hint: Atom,
     snapshot: Atom,
 }
 
 impl Atoms {
     fn intern(connection: &RustConnection) -> Result<Self, String> {
+        let [
+            clipboard,
+            targets,
+            timestamp,
+            incr,
+            multiple,
+            atom_pair,
+            save_targets,
+            null,
+            utf8_string,
+            text,
+            text_plain,
+            text_plain_utf8,
+            password_hint,
+            snapshot,
+        ] = intern_all(
+            connection,
+            [
+                "CLIPBOARD",
+                "TARGETS",
+                "TIMESTAMP",
+                "INCR",
+                "MULTIPLE",
+                "ATOM_PAIR",
+                "SAVE_TARGETS",
+                "NULL",
+                "UTF8_STRING",
+                "TEXT",
+                "text/plain",
+                "text/plain;charset=utf-8",
+                PASSWORD_HINT,
+                "TYPEWHISPER_SNAPSHOT",
+            ],
+        )?;
         Ok(Self {
-            clipboard: intern(connection, "CLIPBOARD")?,
-            targets: intern(connection, "TARGETS")?,
-            timestamp: intern(connection, "TIMESTAMP")?,
-            incr: intern(connection, "INCR")?,
-            utf8_string: intern(connection, "UTF8_STRING")?,
-            text: intern(connection, "TEXT")?,
-            text_plain: intern(connection, "text/plain")?,
-            text_plain_utf8: intern(connection, "text/plain;charset=utf-8")?,
-            snapshot: intern(connection, "TYPEWHISPER_SNAPSHOT")?,
+            clipboard,
+            targets,
+            timestamp,
+            incr,
+            multiple,
+            atom_pair,
+            save_targets,
+            null,
+            utf8_string,
+            text,
+            text_plain,
+            text_plain_utf8,
+            password_hint,
+            snapshot,
         })
     }
+}
+
+/// Content that goes to a requestor in pieces (INCR, ICCCM 2.7.2): the next
+/// piece is written each time the requestor deleted the last one.
+struct Transfer {
+    requestor: Window,
+    property: Atom,
+    type_: Atom,
+    format: u8,
+    data: Arc<[u8]>,
+    /// How many bytes went out so far.
+    offset: usize,
+    /// When the transfer is given up unless the requestor fetches a piece.
+    until: Instant,
+}
+
+impl Transfer {
+    fn unit(&self) -> usize {
+        usize::from(self.format / 8).max(1)
+    }
+
+    /// The bytes of the next piece, at most `size` and whole units of the
+    /// format; empty once everything went out.
+    fn next_chunk(&mut self, size: usize) -> Range<usize> {
+        let unit = self.unit();
+        let size = (size / unit).max(1) * unit;
+        let start = self.offset.min(self.data.len());
+        let end = start + (self.data.len() - start).min(size) / unit * unit;
+        self.offset = end;
+        start..end
+    }
+}
+
+/// The (target, property) pairs of a `MULTIPLE` request; an odd atom at the
+/// end is no pair and is left out.
+fn atom_pairs(values: &[u32]) -> Vec<(Atom, Atom)> {
+    values
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[target, property]| (target, property))
+        .collect()
 }
 
 /// What the app offers on the clipboard while it owns it.
@@ -330,6 +495,9 @@ struct Offer {
     generation: u64,
     /// When the app took the clipboard; zero while it does not own it.
     since: u32,
+    /// The dictation of a paste whose previous content comes back right
+    /// after it: not handed to the clipboard manager when the app quits.
+    transient: bool,
 }
 
 /// The connection that owns the clipboard for the app, and the thread that
@@ -393,10 +561,14 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Server {
     fn serve(&self) {
+        // Errors of requests whose answer nobody waits for, such as BadWindow
+        // for a requestor that went away, arrive as events and are ignored.
+        let mut transfers: Vec<Transfer> = Vec::new();
         while let Ok(event) = self.connection.wait_for_event() {
+            self.drop_stalled(&mut transfers);
             match event {
                 Event::SelectionRequest(request) => {
-                    let _ = self.answer(&request);
+                    let _ = self.answer(&request, &mut transfers);
                 }
                 Event::SelectionClear(clear) if clear.selection == self.atoms.clipboard => {
                     let mut offer = lock(&self.offer);
@@ -411,9 +583,83 @@ impl Server {
                     *time = (time.0 + 1, change.time);
                     self.time_changed.notify_all();
                 }
+                // A requestor fetched a piece of an INCR transfer. The new
+                // values on its window are the app's own writes.
+                Event::PropertyNotify(change) if change.state == Property::DELETE => {
+                    let _ = self.send_next(&mut transfers, change.window, change.atom);
+                }
+                Event::DestroyNotify(destroyed) => {
+                    transfers.retain(|t| t.requestor != destroyed.window);
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Gives up the transfers whose requestor stopped fetching.
+    fn drop_stalled(&self, transfers: &mut Vec<Transfer>) {
+        let now = Instant::now();
+        let stalled: Vec<Window> = transfers
+            .iter()
+            .filter(|t| t.until <= now)
+            .map(|t| t.requestor)
+            .collect();
+        if stalled.is_empty() {
+            return;
+        }
+        transfers.retain(|t| t.until > now);
+        for window in stalled {
+            self.release(transfers, window);
+        }
+        let _ = self.connection.flush();
+    }
+
+    /// Stops listening to `window` once no transfer goes to it any more.
+    fn release(&self, transfers: &[Transfer], window: Window) {
+        if !transfers.iter().any(|t| t.requestor == window) {
+            let _ = self.connection.change_window_attributes(
+                window,
+                &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+            );
+        }
+    }
+
+    /// Writes the next piece of the transfer to `property` of `window`, or
+    /// the empty property that ends it.
+    fn send_next(
+        &self,
+        transfers: &mut Vec<Transfer>,
+        window: Window,
+        property: Atom,
+    ) -> Result<(), String> {
+        let Some(index) = transfers
+            .iter()
+            .position(|t| t.requestor == window && t.property == property)
+        else {
+            return Ok(());
+        };
+        let size = incr_threshold(&self.connection);
+        let transfer = &mut transfers[index];
+        let range = transfer.next_chunk(size);
+        let done = range.is_empty();
+        let unit = transfer.unit();
+        transfer.until = Instant::now() + SEND_IDLE;
+        self.connection
+            .change_property(
+                PropMode::REPLACE,
+                window,
+                property,
+                transfer.type_,
+                transfer.format,
+                u32::try_from(range.len() / unit).map_err(failed)?,
+                &transfer.data[range],
+            )
+            .map_err(failed)?;
+        if done {
+            transfers.remove(index);
+            self.release(transfers, window);
+        }
+        self.connection.flush().map_err(failed)
     }
 
     /// The server's time now, from a change to the app's window: the
@@ -444,7 +690,12 @@ impl Server {
     /// Takes the clipboard with `items` on offer, but with `replacing` only
     /// while the offer of that number still stands. Returns the new offer's
     /// number, or `None` when another app took the clipboard meanwhile.
-    fn take(&self, items: Vec<Item>, replacing: Option<u64>) -> Result<Option<u64>, String> {
+    fn take(
+        &self,
+        items: Vec<Item>,
+        replacing: Option<u64>,
+        transient: bool,
+    ) -> Result<Option<u64>, String> {
         let time = self.now()?;
         let generation = {
             let mut offer = lock(&self.offer);
@@ -454,6 +705,7 @@ impl Server {
                 return Ok(None);
             }
             offer.items = items;
+            offer.transient = transient;
             offer.generation += 1;
             offer.since = time;
             offer.generation
@@ -482,7 +734,11 @@ impl Server {
     }
 
     /// Answers a request for the clipboard and tells the requestor.
-    fn answer(&self, request: &xproto::SelectionRequestEvent) -> Result<(), String> {
+    fn answer(
+        &self,
+        request: &xproto::SelectionRequestEvent,
+        transfers: &mut Vec<Transfer>,
+    ) -> Result<(), String> {
         // Old clients name no property; then the target is the property.
         let property = if request.property == NONE {
             request.target
@@ -497,58 +753,20 @@ impl Server {
             {
                 return Ok(false);
             }
-            let connection = &self.connection;
-            if request.target == self.atoms.targets {
-                let mut targets = vec![self.atoms.targets, self.atoms.timestamp];
-                targets.extend(offer.items.iter().map(|item| item.target));
-                connection
-                    .change_property32(
-                        PropMode::REPLACE,
-                        request.requestor,
-                        property,
-                        AtomEnum::ATOM,
-                        &targets,
-                    )
-                    .map_err(failed)?;
-                return Ok(true);
+            if request.target == self.atoms.multiple {
+                // MULTIPLE names its pairs in the property, so it needs one.
+                if request.property == NONE {
+                    return Ok(false);
+                }
+                return self.convert_multiple(&offer, request.requestor, property, transfers);
             }
-            if request.target == self.atoms.timestamp {
-                connection
-                    .change_property32(
-                        PropMode::REPLACE,
-                        request.requestor,
-                        property,
-                        AtomEnum::INTEGER,
-                        &[offer.since],
-                    )
-                    .map_err(failed)?;
-                return Ok(true);
-            }
-            let Some(item) = offer.items.iter().find(|i| i.target == request.target) else {
-                return Ok(false);
-            };
-            // Larger content would need the INCR protocol; such content is not
-            // offered (see `snapshot`), and dictated text is far smaller.
-            if item.data.len() > max_property_bytes(connection) {
-                return Ok(false);
-            }
-            let unit = usize::from(item.format / 8).max(1);
-            connection
-                .change_property(
-                    PropMode::REPLACE,
-                    request.requestor,
-                    property,
-                    item.type_,
-                    item.format,
-                    u32::try_from(item.data.len() / unit).map_err(failed)?,
-                    &item.data,
-                )
-                .map_err(failed)?;
-            let focus = self.focus_client.load(Ordering::Acquire);
-            if focus == 0 || client(connection, request.requestor) == focus {
-                self.served.fetch_add(1, Ordering::AcqRel);
-            }
-            Ok::<bool, String>(true)
+            self.convert(
+                &offer,
+                request.requestor,
+                request.target,
+                property,
+                transfers,
+            )
         })()?;
         let notify = SelectionNotifyEvent {
             response_type: xproto::SELECTION_NOTIFY_EVENT,
@@ -565,6 +783,157 @@ impl Server {
         self.connection.flush().map_err(failed)?;
         Ok(())
     }
+
+    /// Answers a request for several targets at once, as clipboard managers
+    /// send them: `property` holds (target, property) pairs, converted in
+    /// order. A pair that fails gets None as its property, as GTK and Xt do.
+    fn convert_multiple(
+        &self,
+        offer: &Offer,
+        requestor: Window,
+        property: Atom,
+        transfers: &mut Vec<Transfer>,
+    ) -> Result<bool, String> {
+        let reply = self
+            .connection
+            .get_property(false, requestor, property, AtomEnum::ANY, 0, u32::MAX / 4)
+            .map_err(failed)?
+            .reply()
+            .map_err(failed)?;
+        let Some(values) = reply.value32() else {
+            return Ok(false);
+        };
+        let values: Vec<u32> = values.collect();
+        let mut answered = Vec::new();
+        for (target, target_property) in atom_pairs(&values) {
+            let converted = target_property != NONE
+                && target != self.atoms.multiple
+                && self
+                    .convert(offer, requestor, target, target_property, transfers)
+                    .unwrap_or(false);
+            answered.extend([target, if converted { target_property } else { NONE }]);
+        }
+        self.connection
+            .change_property32(
+                PropMode::REPLACE,
+                requestor,
+                property,
+                self.atoms.atom_pair,
+                &answered,
+            )
+            .map_err(failed)?;
+        Ok(true)
+    }
+
+    /// Writes `target` of `offer` to `property` of `requestor`: in one piece
+    /// up to [`incr_threshold`], larger content in pieces (INCR). False when
+    /// the offer has no such target.
+    fn convert(
+        &self,
+        offer: &Offer,
+        requestor: Window,
+        target: Atom,
+        property: Atom,
+        transfers: &mut Vec<Transfer>,
+    ) -> Result<bool, String> {
+        let connection = &self.connection;
+        let atoms = &self.atoms;
+        if target == atoms.targets {
+            let mut targets = vec![
+                atoms.targets,
+                atoms.timestamp,
+                atoms.multiple,
+                atoms.save_targets,
+            ];
+            targets.extend(offer.items.iter().map(|item| item.target));
+            connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    requestor,
+                    property,
+                    AtomEnum::ATOM,
+                    &targets,
+                )
+                .map_err(failed)?;
+            return Ok(true);
+        }
+        if target == atoms.timestamp {
+            connection
+                .change_property32(
+                    PropMode::REPLACE,
+                    requestor,
+                    property,
+                    AtomEnum::INTEGER,
+                    &[offer.since],
+                )
+                .map_err(failed)?;
+            return Ok(true);
+        }
+        // A target with a side effect, listed in TARGETS as the freedesktop
+        // clipboard manager specification asks. Its answer is empty.
+        if target == atoms.save_targets {
+            connection
+                .change_property32(PropMode::REPLACE, requestor, property, atoms.null, &[])
+                .map_err(failed)?;
+            return Ok(true);
+        }
+        let Some(item) = offer.items.iter().find(|i| i.target == target) else {
+            return Ok(false);
+        };
+        // A new request for the same property replaces a transfer still running.
+        let before = transfers.len();
+        transfers.retain(|t| !(t.requestor == requestor && t.property == property));
+        let unit = usize::from(item.format / 8).max(1);
+        if item.data.len() <= incr_threshold(connection) {
+            connection
+                .change_property(
+                    PropMode::REPLACE,
+                    requestor,
+                    property,
+                    item.type_,
+                    item.format,
+                    u32::try_from(item.data.len() / unit).map_err(failed)?,
+                    &item.data,
+                )
+                .map_err(failed)?;
+            if transfers.len() < before {
+                self.release(transfers, requestor);
+            }
+        } else {
+            // The app's own window takes no transfers: it listens to its
+            // property changes for the time already.
+            if requestor == self.window {
+                return Ok(false);
+            }
+            // Listening first, so that no delete of the requestor goes unseen.
+            connection
+                .change_window_attributes(
+                    requestor,
+                    &ChangeWindowAttributesAux::new()
+                        .event_mask(EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY),
+                )
+                .map_err(failed)?;
+            // The size is a lower bound; larger content says the most it can.
+            let size = u32::try_from(item.data.len()).unwrap_or(u32::MAX);
+            connection
+                .change_property32(PropMode::REPLACE, requestor, property, atoms.incr, &[size])
+                .map_err(failed)?;
+            transfers.push(Transfer {
+                requestor,
+                property,
+                type_: item.type_,
+                format: item.format,
+                data: Arc::clone(&item.data),
+                offset: 0,
+                until: Instant::now() + SEND_IDLE,
+            });
+        }
+        let focus = self.focus_client.load(Ordering::Acquire);
+        if focus == 0 || client(connection, requestor) == focus {
+            self.served.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(true)
+    }
 }
 
 /// The client that created `window`: the base its resource IDs share.
@@ -577,13 +946,34 @@ fn max_property_bytes(connection: &RustConnection) -> usize {
     connection.maximum_request_bytes().saturating_sub(64)
 }
 
+/// Content up to this size goes in one property; larger content goes in
+/// pieces of this size.
+fn incr_threshold(connection: &RustConnection) -> usize {
+    max_property_bytes(connection).min(INCR_CHUNK)
+}
+
+/// How long text the app offers is meant to stay on the clipboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stay {
+    /// Copied text: it stays, and clipboard histories may keep it.
+    Kept,
+    /// A dictation with "Preserve clipboard content" on whose previous
+    /// content could not be read: it stays, but marked for clipboard
+    /// histories not to keep it.
+    Marked,
+    /// A dictation that is on the clipboard only for the paste, before the
+    /// previous content comes back: marked, and not handed to the clipboard
+    /// manager when the app quits meanwhile (see [`hand_off`]).
+    Transient,
+}
+
 /// Owns the clipboard with `text` on offer. Returns the offer's number for
 /// [`still_offered`].
-pub fn offer(text: &str) -> Result<u64, String> {
+pub fn offer(text: &str, stay: Stay) -> Result<u64, String> {
     let server = server()?;
-    let items = text_items(&server, text);
+    let items = text_items(&server, text, stay != Stay::Kept);
     server
-        .take(items, None)?
+        .take(items, None, stay == Stay::Transient)?
         .ok_or_else(|| "another app keeps the clipboard".into())
 }
 
@@ -639,16 +1029,206 @@ pub fn restore(saved: Snapshot, generation: u64) -> Result<(), String> {
         server.connection.flush().map_err(failed)?;
         return Ok(());
     }
-    server.take(saved, Some(generation)).map(drop)
+    server.take(saved, Some(generation), false).map(drop)
 }
 
-/// Reads every type the clipboard holds, `None` when that is more than
-/// `limit` bytes, or a type cannot be read in one piece within `timeout`;
-/// then nothing is restored.
-pub fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
+/// What reading one target of a selection gave.
+#[derive(Debug)]
+enum Read {
+    /// The owner turned the target down.
+    Refused,
+    Data {
+        type_: Atom,
+        format: u8,
+        data: Vec<u8>,
+    },
+    /// More than the budget; whatever arrived is dropped.
+    TooLarge,
+    /// No answer in time, the connection failed or the owner broke off an
+    /// INCR transfer; whatever arrived is dropped.
+    Failed,
+}
+
+/// Whether a property read back holds content: one that was never written
+/// (or was deleted) has type None and format 0, and only 8, 16 and 32 can be
+/// served again.
+fn is_content(type_: Atom, format: u8) -> bool {
+    type_ != NONE && matches!(format, 8 | 16 | 32)
+}
+
+/// Asks the owner of `selection` for `target` into `property` of `window`
+/// and reads the answer, see [`read_reply`]. `idle` bounds each wait,
+/// `until` the whole read.
+#[allow(clippy::too_many_arguments)]
+fn read_target(
+    connection: &RustConnection,
+    window: Window,
+    atoms: &Atoms,
+    selection: Atom,
+    target: Atom,
+    budget: u64,
+    idle: Duration,
+    until: Instant,
+) -> Read {
+    let property = atoms.snapshot;
+    // A leftover would look like the answer, as Qt also guards against.
+    let _ = connection.delete_property(window, property);
+    let sent = connection
+        .convert_selection(window, selection, target, property, CURRENT_TIME)
+        .is_ok()
+        && connection.flush().is_ok();
+    if !sent {
+        return Read::Failed;
+    }
+    let wait = (Instant::now() + idle).min(until);
+    loop {
+        match next_event(connection, wait) {
+            Ok(Some(Event::SelectionNotify(notify)))
+                if notify.requestor == window
+                    && notify.selection == selection
+                    && notify.target == target =>
+            {
+                if notify.property == NONE {
+                    return Read::Refused;
+                }
+                return read_reply(
+                    connection,
+                    window,
+                    notify.property,
+                    atoms,
+                    budget,
+                    idle,
+                    until,
+                );
+            }
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return Read::Failed,
+        }
+    }
+}
+
+/// Reads the answer an owner wrote to `property` of `window`, deleting it as
+/// ICCCM asks. Content of type INCR comes in pieces (ICCCM 2.7.2): each
+/// delete asks for the next one, and an empty piece ends it. Each piece
+/// must come within `idle`, and all of them by `until`.
+fn read_reply(
+    connection: &RustConnection,
+    window: Window,
+    property: Atom,
+    atoms: &Atoms,
+    budget: u64,
+    idle: Duration,
+    until: Instant,
+) -> Read {
+    let get = || {
+        connection
+            .get_property(true, window, property, AtomEnum::ANY, 0, u32::MAX / 4)
+            .ok()?
+            .reply()
+            .ok()
+    };
+    let Some(reply) = get() else {
+        return Read::Failed;
+    };
+    if reply.type_ != atoms.incr {
+        // An owner that names a property but never writes it gave nothing,
+        // as if it had refused.
+        if !is_content(reply.type_, reply.format) {
+            return Read::Refused;
+        }
+        if reply.bytes_after > 0 {
+            return Read::Failed;
+        }
+        if reply.value.len() as u64 > budget {
+            return Read::TooLarge;
+        }
+        return Read::Data {
+            type_: reply.type_,
+            format: reply.format,
+            data: reply.value,
+        };
+    }
+    // The size is a lower bound, so above the budget there is no point.
+    let announced = reply.value32().and_then(|mut v| v.next()).unwrap_or(0);
+    if u64::from(announced) > budget {
+        return Read::TooLarge;
+    }
+    let mut data = Vec::new();
+    let mut kind = None;
+    loop {
+        let wait = (Instant::now() + idle).min(until);
+        loop {
+            match next_event(connection, wait) {
+                Ok(Some(Event::PropertyNotify(change)))
+                    if change.window == window
+                        && change.atom == property
+                        && change.state == Property::NEW_VALUE =>
+                {
+                    break;
+                }
+                // Among them the deletes of the pieces read.
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => return Read::Failed,
+            }
+        }
+        let Some(piece) = get() else {
+            return Read::Failed;
+        };
+        // A piece that is gone again, or of no format, breaks the transfer;
+        // read as the empty last piece it would cut the content short.
+        if !is_content(piece.type_, piece.format) {
+            return Read::Failed;
+        }
+        let (type_, format) = *kind.get_or_insert((piece.type_, piece.format));
+        if piece.value.is_empty() {
+            return Read::Data {
+                type_,
+                format,
+                data,
+            };
+        }
+        data.extend_from_slice(&piece.value);
+        if data.len() as u64 > budget {
+            return Read::TooLarge;
+        }
+    }
+}
+
+/// The app's own offer, while it owns the clipboard: a snapshot of it needs
+/// no round trip through the X server. Never starts a server.
+fn own_offer() -> Option<Snapshot> {
+    let server = lock(&SERVER).clone()?;
+    let owner = server
+        .connection
+        .get_selection_owner(server.atoms.clipboard)
+        .ok()?
+        .reply()
+        .ok()?
+        .owner;
+    let offer = lock(&server.offer);
+    (owner == server.window && offer.since != 0).then(|| offer.items.clone())
+}
+
+/// Reads what the clipboard holds, to restore it after a paste, `limit`
+/// bytes at most. `Some(empty)` when nobody owns it.
+///
+/// Types are left out only as a whole: one the owner refuses, one that does
+/// not fit in what is left of `limit`, and the copies a toolkit encodes from
+/// an image it also offers as `image/png` (see
+/// [`crate::insert::read_order`]). Each wait may take `idle`, the whole read
+/// `total`; after the first wait that runs out, the types read so far are
+/// kept. A restored clipboard may therefore lack a rich format. `None`, so
+/// that nothing is restored, when the list of types cannot be read or none
+/// of them could.
+pub fn snapshot(limit: u64, idle: Duration, total: Duration) -> Option<Snapshot> {
+    own_offer().or_else(|| read_clipboard(limit, idle, total))
+}
+
+/// [`snapshot`] through the X server.
+fn read_clipboard(limit: u64, idle: Duration, total: Duration) -> Option<Snapshot> {
+    let until = Instant::now() + total;
     let (connection, root) = connect().ok()?;
     let atoms = Atoms::intern(&connection).ok()?;
-    let window = hidden_window(&connection, root).ok()?;
     let owner = connection
         .get_selection_owner(atoms.clipboard)
         .ok()?
@@ -658,74 +1238,239 @@ pub fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
     if owner == NONE {
         return Some(Vec::new());
     }
-    let convert = |target: Atom| -> Option<Option<(Atom, u8, Vec<u8>)>> {
-        connection
-            .convert_selection(
-                window,
-                atoms.clipboard,
-                target,
-                atoms.snapshot,
-                CURRENT_TIME,
-            )
-            .ok()?;
-        connection.flush().ok()?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            match connection.poll_for_event().ok()? {
-                Some(Event::SelectionNotify(notify)) if notify.target == target => {
-                    if notify.property == NONE {
-                        return Some(None);
-                    }
-                    let reply = connection
-                        .get_property(true, window, atoms.snapshot, AtomEnum::ANY, 0, u32::MAX / 4)
-                        .ok()?
-                        .reply()
-                        .ok()?;
-                    // Too large to come in one piece: not preserved.
-                    if reply.type_ == atoms.incr || reply.bytes_after > 0 {
-                        return None;
-                    }
-                    return Some(Some((reply.type_, reply.format, reply.value)));
-                }
-                Some(_) => {}
-                None if Instant::now() >= deadline => return None,
-                None => std::thread::sleep(POLL),
-            }
-        }
+    let mut window = hidden_window(&connection, root).ok()?;
+    let read = |window, target, budget| {
+        read_target(
+            &connection,
+            window,
+            &atoms,
+            atoms.clipboard,
+            target,
+            budget,
+            idle,
+            until,
+        )
     };
-    let (_, _, list) = convert(atoms.targets)??;
-    let not_content: HashSet<Atom> = NOT_CONTENT
-        .iter()
-        .filter_map(|name| intern(&connection, name).ok())
-        .collect();
-    let targets: Vec<Atom> = list
+    let Read::Data { data: list, .. } = read(window, atoms.targets, limit) else {
+        return None;
+    };
+    let not_content: HashSet<Atom> = intern_all(&connection, NOT_CONTENT)
+        .map(HashSet::from)
+        .ok()?;
+    let mut targets: Vec<Atom> = Vec::new();
+    for target in list
         .as_chunks::<4>()
         .0
         .iter()
-        .map(|bytes| u32::from_ne_bytes(*bytes))
-        .filter(|target| !not_content.contains(target))
-        .collect();
-    let mut items = Vec::new();
-    let mut total = 0u64;
-    for target in targets {
-        // A type the owner turns down is left out, as it could not be pasted either.
-        let Some((type_, format, data)) = convert(target)? else {
-            continue;
-        };
-        total += data.len() as u64;
-        if total > limit || data.len() > max_property_bytes(&connection) {
-            return None;
+        .map(|b| u32::from_ne_bytes(*b))
+    {
+        if target != NONE && !not_content.contains(&target) && !targets.contains(&target) {
+            targets.push(target);
         }
-        items.push(Item {
-            target,
-            type_,
-            format,
-            data,
-        });
     }
+    if targets.is_empty() {
+        return Some(Vec::new());
+    }
+    let names = atom_names(&connection, &targets);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut items = Vec::new();
+    let mut dropped = Vec::new();
+    let mut png_read = false;
+    let mut used = 0u64;
+    let mut order = crate::insert::read_order(&names).into_iter();
+    for index in order.by_ref() {
+        let name = names[index];
+        if crate::insert::skips(name, png_read) {
+            continue;
+        }
+        match read(window, targets[index], limit - used) {
+            Read::Data {
+                type_,
+                format,
+                data,
+            } => {
+                used += data.len() as u64;
+                png_read |= name.eq_ignore_ascii_case(crate::insert::PNG);
+                items.push((
+                    index,
+                    Item {
+                        target: targets[index],
+                        type_,
+                        format,
+                        data: data.into(),
+                    },
+                ));
+            }
+            // A type the owner turns down could not be pasted either.
+            Read::Refused => {}
+            Read::TooLarge => {
+                dropped.push(name);
+                // Pieces of the transfer given up may still arrive; the next
+                // type goes to a fresh window.
+                let _ = connection.destroy_window(window);
+                window = hidden_window(&connection, root).ok()?;
+            }
+            Read::Failed => {
+                dropped.push(name);
+                break;
+            }
+        }
+    }
+    // What remains after a failed wait is not asked for.
+    dropped.extend(
+        order
+            .map(|index| names[index])
+            .filter(|name| !crate::insert::skips(name, png_read)),
+    );
     let _ = connection.destroy_window(window);
     let _ = connection.flush();
-    Some(items)
+    if items.is_empty() {
+        return None;
+    }
+    if !dropped.is_empty() {
+        eprintln!(
+            "typewhisper: the clipboard is restored without {}",
+            dropped.join(", ")
+        );
+    }
+    // In the order the owner offered them.
+    items.sort_by_key(|&(index, _)| index);
+    Some(items.into_iter().map(|(_, item)| item).collect())
+}
+
+/// How long quitting waits for the clipboard manager to take the clipboard
+/// over. Qt waits 5 s; csd-clipboard takes well under a second for 32 MB.
+pub const HAND_OFF_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// What became of the app's clipboard content at [`hand_off`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandOff {
+    /// The app does not own the clipboard.
+    NotOwner,
+    /// No clipboard manager runs; the content goes with the app.
+    NoManager,
+    /// The dictation of a paste that was to be replaced by the previous
+    /// content again; it goes with the app, and the clipboard ends up empty.
+    Transient,
+    /// The clipboard manager has the content and owns the clipboard.
+    Saved,
+    /// The clipboard manager turned the request down.
+    Refused,
+    TimedOut,
+    Failed(String),
+}
+
+/// Before the app quits: asks the desktop's clipboard manager to take over
+/// what the app offers on the clipboard, as GTK and Qt apps do (freedesktop
+/// clipboard manager specification), so that it outlives the app. Blocks up
+/// to `timeout`, while the app's clipboard thread serves the manager. Does
+/// nothing when the app never owned the clipboard, so also outside X11.
+pub fn hand_off(timeout: Duration) -> HandOff {
+    hand_off_to("CLIPBOARD_MANAGER", timeout)
+}
+
+/// [`hand_off`] to the owner of the selection `manager`.
+fn hand_off_to(manager: &str, timeout: Duration) -> HandOff {
+    let until = Instant::now() + timeout;
+    // Never starts a server: without one, the app owns nothing.
+    let Some(server) = lock(&SERVER).clone() else {
+        return HandOff::NotOwner;
+    };
+    let (targets, transient) = {
+        let offer = lock(&server.offer);
+        if offer.since == 0 {
+            return HandOff::NotOwner;
+        }
+        let targets: Vec<Atom> = offer.items.iter().map(|item| item.target).collect();
+        (targets, offer.transient)
+    };
+    let owner = server
+        .connection
+        .get_selection_owner(server.atoms.clipboard)
+        .map_err(failed)
+        .and_then(|cookie| cookie.reply().map_err(failed));
+    match owner {
+        Ok(owner) if owner.owner == server.window => {}
+        Ok(_) => return HandOff::NotOwner,
+        Err(error) => return HandOff::Failed(error),
+    }
+    if transient {
+        return HandOff::Transient;
+    }
+    ask_manager(&server, manager, &targets, until).unwrap_or_else(HandOff::Failed)
+}
+
+/// Sends the clipboard manager SAVE_TARGETS for `targets` and waits for its
+/// answer, which it gives once it has fetched them (through MULTIPLE).
+fn ask_manager(
+    server: &Server,
+    manager: &str,
+    targets: &[Atom],
+    until: Instant,
+) -> Result<HandOff, String> {
+    let (connection, root) = connect()?;
+    let [manager, save_targets, property] =
+        intern_all(&connection, [manager, "SAVE_TARGETS", "TYPEWHISPER_SAVE"])?;
+    let owner = connection
+        .get_selection_owner(manager)
+        .map_err(failed)?
+        .reply()
+        .map_err(failed)?
+        .owner;
+    if owner == NONE {
+        return Ok(HandOff::NoManager);
+    }
+    let window = hidden_window(&connection, root)?;
+    connection
+        .change_property32(PropMode::REPLACE, window, property, AtomEnum::ATOM, targets)
+        .map_err(failed)?;
+    // A real time at or after the offer's, which the manager passes on to
+    // its MULTIPLE request.
+    let time = server.now()?;
+    connection
+        .convert_selection(window, manager, save_targets, property, time)
+        .map_err(failed)?;
+    connection.flush().map_err(failed)?;
+    let result = loop {
+        match next_event(&connection, until)? {
+            Some(Event::SelectionNotify(notify))
+                if notify.requestor == window
+                    && notify.selection == manager
+                    && notify.target == save_targets =>
+            {
+                break if notify.property == NONE {
+                    HandOff::Refused
+                } else {
+                    HandOff::Saved
+                };
+            }
+            Some(_) => {}
+            None => break HandOff::TimedOut,
+        }
+    };
+    // Only now: csd-clipboard drops what it fetched when the requestor's
+    // window goes away before its answer.
+    let _ = connection.destroy_window(window);
+    let _ = connection.flush();
+    Ok(result)
+}
+
+/// The names of `atoms`, with one round trip for all; empty for an unknown one.
+fn atom_names(connection: &RustConnection, atoms: &[Atom]) -> Vec<String> {
+    let cookies: Vec<_> = atoms
+        .iter()
+        .map(|&atom| connection.get_atom_name(atom))
+        .collect();
+    cookies
+        .into_iter()
+        .map(|cookie| {
+            cookie
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .map(|reply| String::from_utf8_lossy(&reply.name).into_owned())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 // Hotkeys
@@ -1478,6 +2223,58 @@ impl Listener {
 mod tests {
     use super::*;
 
+    /// How long a poll waits before it looks again.
+    const POLL: Duration = Duration::from_millis(5);
+
+    fn transfer(format: u8, len: usize) -> Transfer {
+        Transfer {
+            requestor: 1,
+            property: 2,
+            type_: 3,
+            format,
+            data: vec![0; len].into(),
+            offset: 0,
+            until: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn sends_whole_units_in_pieces() {
+        for (format, size) in [(8, 10), (16, 10), (32, 10), (32, 3)] {
+            let mut sending = transfer(format, 25 * usize::from(format / 8));
+            let mut pieces = Vec::new();
+            loop {
+                let piece = sending.next_chunk(size);
+                if piece.is_empty() {
+                    break;
+                }
+                assert_eq!(piece.len() % usize::from(format / 8), 0, "format {format}");
+                pieces.push(piece);
+            }
+            let sent: usize = pieces.iter().map(Range::len).sum();
+            assert_eq!(sent, sending.data.len(), "format {format}");
+            // The last piece is the short one.
+            assert!(
+                pieces[..pieces.len() - 1]
+                    .iter()
+                    .all(|p| p.len() == pieces[0].len())
+            );
+            assert!(sending.next_chunk(size).is_empty());
+        }
+        let mut short = transfer(8, 5);
+        assert_eq!(short.next_chunk(INCR_CHUNK), 0..5);
+        assert!(short.next_chunk(INCR_CHUNK).is_empty());
+        let mut empty = transfer(32, 0);
+        assert!(empty.next_chunk(INCR_CHUNK).is_empty());
+    }
+
+    #[test]
+    fn reads_atom_pairs() {
+        assert_eq!(atom_pairs(&[1, 2, 3, 4]), [(1, 2), (3, 4)]);
+        assert_eq!(atom_pairs(&[1, 2, 3]), [(1, 2)]);
+        assert!(atom_pairs(&[]).is_empty());
+    }
+
     #[test]
     fn parses_xdg_triggers() {
         let (modifiers, sym, shown) = parse_trigger("CTRL+ALT+d").unwrap();
@@ -1658,31 +2455,486 @@ mod tests {
         assert_eq!(keymap.keycode(0xffe3), None);
     }
 
-    /// Against the X server of the session: `cargo test -p tw-platform -- --ignored x11`.
+    const IDLE: Duration = Duration::from_millis(500);
+    const TOTAL: Duration = Duration::from_secs(2);
+
+    /// The clipboard as it is when a test starts, which [`put_back`] restores.
+    fn before() -> Snapshot {
+        read_clipboard(64 << 20, IDLE, Duration::from_secs(5)).expect("a readable clipboard")
+    }
+
+    /// Puts the clipboard of before a test back.
+    fn put_back(before: Snapshot) {
+        let server = server().unwrap();
+        if before.is_empty() {
+            let time = server.now().unwrap();
+            lock(&server.offer).since = 0;
+            server
+                .connection
+                .set_selection_owner(NONE, server.atoms.clipboard, time)
+                .unwrap();
+            server.connection.flush().unwrap();
+        } else {
+            server.take(before, None, false).unwrap();
+            let _ = hand_off(Duration::from_secs(5));
+        }
+    }
+
+    /// Pseudo-random bytes, which no compression in between could shrink.
+    fn noise(len: usize) -> Arc<[u8]> {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state.to_le_bytes()[0]
+            })
+            .collect()
+    }
+
+    /// Text and an image of `size` bytes on offer, as the app's server.
+    fn offer_image(size: usize) -> (Arc<Server>, Arc<[u8]>) {
+        let server = server().unwrap();
+        let png = intern(&server.connection, PNG_NAME).unwrap();
+        let image = noise(size);
+        let mut items = text_items(&server, "a picture", false);
+        items.push(Item {
+            target: png,
+            type_: png,
+            format: 8,
+            data: Arc::clone(&image),
+        });
+        server.take(items, None, false).unwrap();
+        (server, image)
+    }
+
+    const PNG_NAME: &str = crate::insert::PNG;
+
+    /// Against the X server of the session: `cargo test -p tw-platform --lib
+    /// x11 -- --include-ignored --test-threads=1`.
     #[test]
     #[ignore = "needs an X11 display"]
     fn offers_reads_back_and_restores_the_clipboard() {
-        let before = snapshot(1 << 20, Duration::from_millis(500)).expect("readable clipboard");
-        let generation = offer("Grüße 🎙").unwrap();
-        let mine = snapshot(1 << 20, Duration::from_millis(500)).unwrap();
+        let before = before();
+        let generation = offer("Grüße 🎙", Stay::Kept).unwrap();
+        // Through the X server, not the shortcut for the app's own offer.
+        let mine = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        assert_eq!(snapshot(1 << 20, IDLE, TOTAL).as_ref(), Some(&mine));
         let utf8 = intern(&connect().unwrap().0, "UTF8_STRING").unwrap();
         let text = mine.iter().find(|item| item.target == utf8).unwrap();
-        assert_eq!(text.data, "Grüße 🎙".as_bytes());
+        assert_eq!(&*text.data, "Grüße 🎙".as_bytes());
         // No STRING: the text is not Latin-1.
         assert!(
             !mine
                 .iter()
                 .any(|item| item.target == u32::from(AtomEnum::STRING))
         );
+        assert!(
+            !mine
+                .iter()
+                .any(|item| item.target == server().unwrap().atoms.password_hint)
+        );
         assert!(still_offered(generation));
         restore(before.clone(), generation).unwrap();
-        let after = snapshot(1 << 20, Duration::from_millis(500)).unwrap();
+        let after = read_clipboard(64 << 20, IDLE, Duration::from_secs(5)).unwrap();
         let data = |items: &Snapshot| {
             let mut data: Vec<_> = items.iter().map(|i| (i.target, i.data.clone())).collect();
             data.sort();
             data
         };
         assert_eq!(data(&after), data(&before));
+        put_back(before);
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn marks_a_dictation_sensitive() {
+        let before = before();
+        offer("x", Stay::Transient).unwrap();
+        let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        let (connection, _) = connect().unwrap();
+        let [hint] = intern_all(&connection, [PASSWORD_HINT]).unwrap();
+        let item = read.iter().find(|item| item.target == hint).unwrap();
+        assert_eq!((item.type_, &*item.data), (hint, &b"secret"[..]));
+        // Quitting during the paste does not hand the dictation on.
+        assert_eq!(hand_off(Duration::from_secs(5)), HandOff::Transient);
+        offer("x", Stay::Marked).unwrap();
+        let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        assert!(read.iter().any(|item| item.target == hint));
+        put_back(before);
+    }
+
+    /// A clipboard manager on the selection `name`, as csd-clipboard works:
+    /// on SAVE_TARGETS it fetches the listed targets through MULTIPLE and
+    /// only then answers. It does not take the clipboard. Returns what it got.
+    fn fake_manager(name: &'static str) -> std::thread::JoinHandle<Vec<(Atom, Vec<u8>)>> {
+        let (ready, started) = std::sync::mpsc::channel();
+        let manager = std::thread::spawn(move || {
+            let (connection, root) = connect().unwrap();
+            let atoms = Atoms::intern(&connection).unwrap();
+            let window = hidden_window(&connection, root).unwrap();
+            let [selection, pairs] =
+                intern_all(&connection, [name, "TYPEWHISPER_TEST_PAIRS"]).unwrap();
+            connection
+                .set_selection_owner(window, selection, CURRENT_TIME)
+                .unwrap();
+            connection.flush().unwrap();
+            ready.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            let request = loop {
+                match next_event(&connection, until).unwrap() {
+                    Some(Event::SelectionRequest(request))
+                        if request.target == atoms.save_targets =>
+                    {
+                        break request;
+                    }
+                    Some(_) => {}
+                    None => panic!("no SAVE_TARGETS"),
+                }
+            };
+            let listed = connection
+                .get_property(
+                    true,
+                    request.requestor,
+                    request.property,
+                    AtomEnum::ATOM,
+                    0,
+                    1024,
+                )
+                .unwrap()
+                .reply()
+                .unwrap();
+            let targets: Vec<Atom> = listed.value32().unwrap().collect();
+            let asked: Vec<Atom> = targets.iter().flat_map(|&t| [t, t]).collect();
+            connection
+                .change_property32(PropMode::REPLACE, window, pairs, atoms.atom_pair, &asked)
+                .unwrap();
+            connection
+                .convert_selection(window, atoms.clipboard, atoms.multiple, pairs, request.time)
+                .unwrap();
+            connection.flush().unwrap();
+            loop {
+                match next_event(&connection, until).unwrap() {
+                    Some(Event::SelectionNotify(notify)) if notify.target == atoms.multiple => {
+                        assert_eq!(notify.property, pairs);
+                        break;
+                    }
+                    Some(_) => {}
+                    None => panic!("no answer to MULTIPLE"),
+                }
+            }
+            let answered = connection
+                .get_property(true, window, pairs, atoms.atom_pair, 0, 1024)
+                .unwrap()
+                .reply()
+                .unwrap();
+            let answered: Vec<u32> = answered.value32().unwrap().collect();
+            let mut got = Vec::new();
+            for (target, property) in atom_pairs(&answered) {
+                assert_ne!(property, NONE);
+                let read = read_reply(
+                    &connection,
+                    window,
+                    property,
+                    &atoms,
+                    64 << 20,
+                    Duration::from_secs(1),
+                    until,
+                );
+                let Read::Data { data, .. } = read else {
+                    panic!("{target} not read: {read:?}");
+                };
+                got.push((target, data));
+            }
+            let notify = SelectionNotifyEvent {
+                response_type: xproto::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time: request.time,
+                requestor: request.requestor,
+                selection: request.selection,
+                target: request.target,
+                property: request.property,
+            };
+            connection
+                .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                .unwrap();
+            connection.flush().unwrap();
+            got
+        });
+        started.recv().unwrap();
+        manager
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn hands_off_to_a_clipboard_manager() {
+        let before = before();
+        let (server, image) = offer_image(3 << 20);
+        let manager = fake_manager("TYPEWHISPER_TEST_MANAGER");
+        assert_eq!(
+            hand_off_to("TYPEWHISPER_TEST_MANAGER", Duration::from_secs(5)),
+            HandOff::Saved
+        );
+        let got = manager.join().unwrap();
+        let png = intern(&server.connection, PNG_NAME).unwrap();
+        let offered = lock(&server.offer).items.clone();
+        assert_eq!(got.len(), offered.len());
+        for item in &offered {
+            let (_, data) = got.iter().find(|(t, _)| *t == item.target).unwrap();
+            assert_eq!(&data[..], &*item.data);
+        }
+        assert!(got.iter().any(|(t, data)| *t == png && data[..] == *image));
+        assert_eq!(
+            hand_off_to("TYPEWHISPER_TEST_NO_MANAGER", Duration::from_secs(1)),
+            HandOff::NoManager
+        );
+        put_back(before);
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn hands_off_to_the_session_clipboard_manager() {
+        let (connection, _) = connect().unwrap();
+        let [manager] = intern_all(&connection, ["CLIPBOARD_MANAGER"]).unwrap();
+        let owner = connection
+            .get_selection_owner(manager)
+            .unwrap()
+            .reply()
+            .unwrap();
+        if owner.owner == NONE {
+            eprintln!("skipped: no clipboard manager runs in this session");
+            return;
+        }
+        let before = before();
+        let (server, image) = offer_image(3 << 20);
+        assert_eq!(hand_off(Duration::from_secs(5)), HandOff::Saved);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let clipboard_owner = || {
+            connection
+                .get_selection_owner(server.atoms.clipboard)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .owner
+        };
+        while clipboard_owner() == server.window && Instant::now() < deadline {
+            std::thread::sleep(POLL);
+        }
+        assert_ne!(clipboard_owner(), server.window, "the manager took over");
+        assert_eq!(hand_off(Duration::from_secs(1)), HandOff::NotOwner);
+        let read = read_clipboard(64 << 20, IDLE, Duration::from_secs(5)).unwrap();
+        let png = intern(&connection, PNG_NAME).unwrap();
+        let item = read.iter().find(|item| item.target == png).unwrap();
+        assert_eq!(item.data, image);
+        put_back(before);
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn serves_and_reads_large_content_with_incr() {
+        let before = before();
+        let (server, image) = offer_image(5 << 20);
+        assert!(image.len() > incr_threshold(&server.connection));
+        let started = Instant::now();
+        let read = read_clipboard(64 << 20, IDLE, Duration::from_secs(10)).unwrap();
+        eprintln!("5 MiB read in {:?}", started.elapsed());
+        let png = intern(&server.connection, PNG_NAME).unwrap();
+        let item = read.iter().find(|item| item.target == png).unwrap();
+        assert_eq!(item.data, image);
+        assert_eq!(read, lock(&server.offer).items, "every type, in order");
+        // Over the limit, the image is left out and the text stays.
+        let small = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        assert!(!small.iter().any(|item| item.target == png));
+        assert!(
+            small
+                .iter()
+                .any(|item| item.target == server.atoms.utf8_string)
+        );
+        put_back(before);
+    }
+
+    #[test]
+    fn content_needs_a_type_and_a_format() {
+        assert!(is_content(31, 8));
+        assert!(is_content(4, 32));
+        assert!(!is_content(NONE, 0), "a property never written");
+        assert!(!is_content(31, 0));
+        assert!(!is_content(31, 24));
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn an_unwritten_answer_is_no_content() {
+        let (connection, root) = connect().unwrap();
+        let atoms = Atoms::intern(&connection).unwrap();
+        let window = hidden_window(&connection, root).unwrap();
+        let [property] = intern_all(&connection, ["TYPEWHISPER_TEST_UNWRITTEN"]).unwrap();
+        let until = Instant::now() + TOTAL;
+        let read = || read_reply(&connection, window, property, &atoms, 1 << 20, IDLE, until);
+        connection.delete_property(window, property).unwrap();
+        assert!(matches!(read(), Read::Refused), "never written");
+        // Empty text is content.
+        connection
+            .change_property8(PropMode::REPLACE, window, property, atoms.utf8_string, b"")
+            .unwrap();
+        let Read::Data {
+            type_,
+            format,
+            data,
+        } = read()
+        else {
+            panic!("empty text not read");
+        };
+        assert_eq!((type_, format, data.len()), (atoms.utf8_string, 8, 0));
+        // An INCR transfer whose piece is gone again: the NEW_VALUE of the
+        // INCR property itself is still queued when its piece is fetched.
+        connection
+            .change_property32(PropMode::REPLACE, window, property, atoms.incr, &[16])
+            .unwrap();
+        connection.flush().unwrap();
+        assert!(matches!(read(), Read::Failed));
+        connection.destroy_window(window).unwrap();
+        connection.flush().unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn an_unwritten_png_leaves_the_other_image() {
+        let before = before();
+        let (ready, started) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let (connection, root) = connect().unwrap();
+            let atoms = Atoms::intern(&connection).unwrap();
+            let window = hidden_window(&connection, root).unwrap();
+            let [png, bmp] = intern_all(&connection, [PNG_NAME, "image/bmp"]).unwrap();
+            connection
+                .set_selection_owner(window, atoms.clipboard, CURRENT_TIME)
+                .unwrap();
+            connection.flush().unwrap();
+            ready.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let request = match next_event(&connection, until).unwrap() {
+                    Some(Event::SelectionRequest(request)) => request,
+                    Some(Event::SelectionClear(_)) | None => break,
+                    Some(_) => continue,
+                };
+                let target = request.target;
+                if target == atoms.targets {
+                    connection
+                        .change_property32(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            request.property,
+                            AtomEnum::ATOM,
+                            &[atoms.targets, png, bmp],
+                        )
+                        .unwrap();
+                } else if target == bmp {
+                    connection
+                        .change_property8(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            request.property,
+                            bmp,
+                            b"BM picture",
+                        )
+                        .unwrap();
+                }
+                // image/png: the property is named but never written.
+                let notify = SelectionNotifyEvent {
+                    response_type: xproto::SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: request.time,
+                    requestor: request.requestor,
+                    selection: request.selection,
+                    target,
+                    property: request.property,
+                };
+                connection
+                    .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                    .unwrap();
+                connection.flush().unwrap();
+            }
+        });
+        started.recv().unwrap();
+        let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        let (connection, _) = connect().unwrap();
+        let [bmp] = intern_all(&connection, ["image/bmp"]).unwrap();
+        assert_eq!(read.len(), 1, "only the BMP: {read:?}");
+        assert_eq!((read[0].target, &*read[0].data), (bmp, &b"BM picture"[..]));
+        put_back(before);
+        owner.join().unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn answers_multiple_with_incr() {
+        let before = before();
+        let (server, image) = offer_image(1 << 20);
+        let (connection, root) = connect().unwrap();
+        let atoms = Atoms::intern(&connection).unwrap();
+        let window = hidden_window(&connection, root).unwrap();
+        let [png, bogus, pairs, p1, p2, p3] = intern_all(
+            &connection,
+            [
+                PNG_NAME,
+                "TYPEWHISPER_TEST_BOGUS",
+                "TYPEWHISPER_TEST_PAIRS",
+                "TYPEWHISPER_TEST_P1",
+                "TYPEWHISPER_TEST_P2",
+                "TYPEWHISPER_TEST_P3",
+            ],
+        )
+        .unwrap();
+        connection
+            .change_property32(
+                PropMode::REPLACE,
+                window,
+                pairs,
+                atoms.atom_pair,
+                &[atoms.utf8_string, p1, png, p2, bogus, p3],
+            )
+            .unwrap();
+        connection
+            .convert_selection(window, atoms.clipboard, atoms.multiple, pairs, CURRENT_TIME)
+            .unwrap();
+        connection.flush().unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        let notify = loop {
+            match next_event(&connection, until).unwrap() {
+                Some(Event::SelectionNotify(notify)) if notify.requestor == window => break notify,
+                Some(_) => {}
+                None => panic!("no answer to MULTIPLE"),
+            }
+        };
+        assert_eq!(notify.property, pairs);
+        let answered = connection
+            .get_property(true, window, pairs, atoms.atom_pair, 0, 64)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let answered: Vec<u32> = answered.value32().unwrap().collect();
+        assert_eq!(answered, [atoms.utf8_string, p1, png, p2, bogus, NONE]);
+        let incr = connection
+            .get_property(false, window, p2, AtomEnum::ANY, 0, 1)
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!(incr.type_, atoms.incr, "the image comes in pieces");
+        let read =
+            |property| read_reply(&connection, window, property, &atoms, 64 << 20, IDLE, until);
+        let Read::Data { data, .. } = read(p1) else {
+            panic!("no text");
+        };
+        assert_eq!(data, b"a picture");
+        let Read::Data { type_, data, .. } = read(p2) else {
+            panic!("no image");
+        };
+        assert_eq!((type_, &*data), (png, &*image));
+        drop(server);
+        put_back(before);
     }
 
     #[test]

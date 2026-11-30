@@ -20,6 +20,24 @@ limited to the field that had the focus when the recording began. Wayland lets n
 app give the focus back to another, so when a different field or window has it by
 then, the text opens in that window instead.
 
+With "Preserve clipboard content" on, the clipboard holds its previous content
+again after the paste, images and other large content up to 32 MB included. An app
+that copies an image often offers it in many formats it encodes on request, such as
+GTK's BMP, TIFF, ICO, WebP and JPEG copies of a screenshot; once the PNG is read,
+those are left out, and when it cannot be read, they are read in its place. A format that cannot be read in full in time is left out as a
+whole, so a restored clipboard may lack a rich format, but never holds a damaged one.
+While the dictation is on the clipboard for the paste, it carries the hint
+`x-kde-passwordManagerHint`, so that clipboard histories such as Klipper, CopyQ and
+GPaste do not keep it, as on macOS. Text copied from the app is not marked.
+
+In X11 sessions, content on the clipboard belongs to the app that put it there and
+goes away with it. So when the app quits while it holds the clipboard, after a copy,
+after a restore or with the dictated text left there, it hands the content to the
+desktop's clipboard manager, as GTK and Qt apps do (on Cinnamon and MATE, the
+settings daemon). Quitting in the middle of a paste with "Preserve clipboard content"
+on leaves the clipboard empty: the dictation is not meant to stay, and its previous
+content was not put back yet.
+
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell
 extension reports it on GNOME, and on KDE Plasma the app loads a small KWin script
