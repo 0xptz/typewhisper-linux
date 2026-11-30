@@ -20,8 +20,11 @@
 //! - [`hand_off`] asks the desktop's clipboard manager to take over what the
 //!   app offers before it quits (SAVE_TARGETS), so that it outlives the app.
 //! - [`press_paste`] presses Ctrl+V or Ctrl+Shift+V through XTEST.
-//! - [`Grabs`] grabs the hotkeys' keys, follows changes of the keymap and
-//!   reports their presses and releases.
+//! - [`Grabs`] grabs the hotkeys' keys, any number for each, follows changes
+//!   of the keymap, reports their presses and releases and which keys it
+//!   could not take: one another app holds (BadAccess) or the layout lacks.
+//!   [`probe`] tells whether a key could be taken, before the app's key
+//!   recorder keeps it.
 //!
 //! The calls block; [`unblock`] runs them off the main thread.
 
@@ -32,6 +35,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::{Connection, RequestConnection};
+use x11rb::errors::ReplyError;
+use x11rb::protocol::ErrorKind;
 use x11rb::protocol::Event;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
@@ -45,7 +50,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
 use crate::insert::PasteKeys;
-use crate::shortcuts::{Binding, NewBinding, RepeatFilter, ShortcutEvent, Signal};
+use crate::shortcuts::{Binding, KeyProblem, NewBinding, ShortcutEvent, Signal};
 
 const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
@@ -487,6 +492,13 @@ fn atom_pairs(values: &[u32]) -> Vec<(Atom, Atom)> {
         .collect()
 }
 
+/// Server time `time` is `since` or later. The 32-bit millisecond times
+/// wrap after about 49.7 days, so, as ICCCM clients do, the later of two
+/// times is the one less than half the range ahead.
+fn not_before(time: u32, since: u32) -> bool {
+    time.wrapping_sub(since) < 1 << 31
+}
+
 /// What the app offers on the clipboard while it owns it.
 #[derive(Default)]
 struct Offer {
@@ -573,7 +585,7 @@ impl Server {
                 Event::SelectionClear(clear) if clear.selection == self.atoms.clipboard => {
                     let mut offer = lock(&self.offer);
                     // A clear from before the app took the clipboard again is old news.
-                    if clear.time == CURRENT_TIME || clear.time >= offer.since {
+                    if clear.time == CURRENT_TIME || not_before(clear.time, offer.since) {
                         offer.items.clear();
                         offer.since = 0;
                     }
@@ -749,7 +761,7 @@ impl Server {
             let offer = lock(&self.offer);
             if request.selection != self.atoms.clipboard
                 || offer.since == 0
-                || (request.time != CURRENT_TIME && request.time < offer.since)
+                || (request.time != CURRENT_TIME && !not_before(request.time, offer.since))
             {
                 return Ok(false);
             }
@@ -1491,71 +1503,27 @@ impl Logical {
             Self::Ctrl => "Ctrl",
             Self::Alt => "Alt",
             Self::Shift => "Shift",
-            Self::Super => "Meta",
+            Self::Super => "Super",
         }
     }
-}
-
-/// The modifiers a binding can ask for, by their XDG shortcut names.
-fn modifier(name: &str) -> Option<Logical> {
-    match name.to_ascii_uppercase().as_str() {
-        "CTRL" | "CONTROL" => Some(Logical::Ctrl),
-        "ALT" => Some(Logical::Alt),
-        "SHIFT" => Some(Logical::Shift),
-        "LOGO" | "SUPER" | "META" => Some(Logical::Super),
-        _ => None,
-    }
-}
-
-/// The keysym of a key in a trigger, such as `d`, `Escape` or `F9`.
-fn keysym(name: &str) -> Option<u32> {
-    let mut chars = name.chars();
-    if let (Some(c), None) = (chars.next(), chars.next()) {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_graphic() {
-            return Some(u32::from(c));
-        }
-    }
-    if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok())
-        && (1..=24).contains(&n)
-    {
-        return Some(0xffbe + n - 1);
-    }
-    Some(match name {
-        "Escape" | "Esc" => 0xff1b,
-        "Pause" => 0xff13,
-        "space" | "Space" => 0x20,
-        "Return" | "Enter" => 0xff0d,
-        "Tab" => 0xff09,
-        "Insert" => 0xff63,
-        "Home" => 0xff50,
-        "End" => 0xff57,
-        "Print" => 0xff61,
-        "Scroll_Lock" | "ScrollLock" => 0xff14,
-        _ => return None,
-    })
 }
 
 /// A trigger in the XDG shortcuts format, such as `CTRL+ALT+d`: its
-/// modifiers, its key's keysym and how the app shows it, `Ctrl+Alt+D`.
+/// modifiers, its key's keysym and how the app shows it, `Ctrl+Alt+D`. See
+/// [`crate::keys`] for the keys it may name.
 fn parse_trigger(trigger: &str) -> Option<(Vec<Logical>, u32, String)> {
-    let mut parts: Vec<&str> = trigger.split('+').collect();
-    let key = parts.pop()?;
-    let mut modifiers = Vec::new();
-    let mut shown = Vec::new();
-    for part in parts {
-        let logical = modifier(part)?;
-        modifiers.push(logical);
-        shown.push(logical.shown());
-    }
-    let sym = keysym(key)?;
-    let key_shown = match key {
-        "Escape" => "Esc".to_owned(),
-        k if k.chars().count() == 1 => k.to_uppercase(),
-        k => k.to_owned(),
-    };
-    shown.push(&key_shown);
-    Some((modifiers, sym, shown.join("+")))
+    let shortcut = crate::keys::Shortcut::parse(trigger)?;
+    let mods = shortcut.mods;
+    let modifiers = [
+        (mods.ctrl, Logical::Ctrl),
+        (mods.alt, Logical::Alt),
+        (mods.shift, Logical::Shift),
+        (mods.logo, Logical::Super),
+    ]
+    .into_iter()
+    .filter_map(|(on, logical)| on.then_some(logical))
+    .collect();
+    Some((modifiers, shortcut.key.keysym, shortcut.label()))
 }
 
 const XK_NUM_LOCK: u32 = 0xff7f;
@@ -1698,7 +1666,9 @@ impl Target {
 /// Why a trigger gets no key under a keymap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unbound {
-    /// The trigger cannot be read, or no key types its keysym.
+    /// The trigger cannot be read.
+    Unreadable,
+    /// No key types its keysym.
     NoKey,
     /// The modifier, Alt or Super, sits on the same bit as a lock key, so a
     /// grab could never tell them apart.
@@ -1707,7 +1677,7 @@ enum Unbound {
 
 /// What `trigger` grabs under `keymap` and `mods`.
 fn resolve(keymap: &Keymap, mods: &Modifiers, trigger: &str) -> Result<Target, Unbound> {
-    let (logical, sym, shown) = parse_trigger(trigger).ok_or(Unbound::NoKey)?;
+    let (logical, sym, shown) = parse_trigger(trigger).ok_or(Unbound::Unreadable)?;
     let keycode = keymap.keycode(sym).ok_or(Unbound::NoKey)?;
     let mut modifiers = 0;
     for logical in logical {
@@ -1725,9 +1695,21 @@ fn resolve(keymap: &Keymap, mods: &Modifiers, trigger: &str) -> Result<Target, U
     })
 }
 
+impl Unbound {
+    fn problem(self) -> KeyProblem {
+        match self {
+            Unbound::NoKey => KeyProblem::NotInLayout,
+            Unbound::Unreadable | Unbound::OnLock(_) => KeyProblem::Unknown,
+        }
+    }
+}
+
 /// Logs why `trigger` of shortcut `id` gets no key.
 fn log_unbound(id: &str, trigger: &str, problem: Unbound) {
     match problem {
+        Unbound::Unreadable => {
+            eprintln!("typewhisper: cannot read the key {trigger:?}, {id} does not get it");
+        }
         Unbound::NoKey => {
             eprintln!(
                 "typewhisper: no key for {trigger} in this keyboard layout, {id} gets no key"
@@ -1809,12 +1791,17 @@ fn watch_keyboard(connection: &RustConnection) -> Result<(), String> {
     Ok(())
 }
 
-/// Grabs every one of `combos`, or none: when one fails because another app
-/// holds it, the ones taken are given back.
-fn grab_all(connection: &RustConnection, root: Window, combos: &[(u8, u16)]) -> bool {
+/// Grabs every one of `combos`, or none: when one fails, the ones taken are
+/// given back. BadAccess means that another app holds the combination; any
+/// other error is logged and counts as [`KeyProblem::Unknown`].
+fn grab_all(
+    connection: &RustConnection,
+    root: Window,
+    combos: &[(u8, u16)],
+) -> Result<(), KeyProblem> {
     let mut taken = Vec::new();
     for &(keycode, modifiers) in combos {
-        let ok = connection
+        let grabbed = connection
             .grab_key(
                 false,
                 root,
@@ -1823,14 +1810,43 @@ fn grab_all(connection: &RustConnection, root: Window, combos: &[(u8, u16)]) -> 
                 GrabMode::ASYNC,
                 GrabMode::ASYNC,
             )
-            .is_ok_and(|cookie| cookie.check().is_ok());
-        if !ok {
+            .map_err(ReplyError::from)
+            .and_then(|cookie| cookie.check());
+        if let Err(error) = grabbed {
             ungrab_all(connection, root, &taken);
-            return false;
+            return Err(match error {
+                ReplyError::X11Error(e) if e.error_kind == ErrorKind::Access => KeyProblem::Taken,
+                error => {
+                    eprintln!("typewhisper: grabbing keycode {keycode} failed: {error}");
+                    KeyProblem::Unknown
+                }
+            });
         }
         taken.push((keycode, modifiers));
     }
-    true
+    Ok(())
+}
+
+/// Whether `trigger` could be grabbed now: a connection of its own grabs it
+/// and gives it back at once. `Err(Taken)` when another client holds it,
+/// which includes the app's own hotkeys' session, so the caller compares
+/// with its own keys first. Blocks; see [`unblock`].
+pub fn probe(trigger: &str) -> Result<(), KeyProblem> {
+    let (connection, root) = connect().map_err(|error| {
+        eprintln!("typewhisper: cannot check {trigger}: {error}");
+        KeyProblem::Unknown
+    })?;
+    let (keymap, mods) = read_keyboard(&connection).map_err(|error| {
+        eprintln!("typewhisper: cannot check {trigger}: {error}");
+        KeyProblem::Unknown
+    })?;
+    let target = resolve(&keymap, &mods, trigger).map_err(Unbound::problem)?;
+    let combos = target.combos();
+    grab_all(&connection, root, &combos)?;
+    ungrab_all(&connection, root, &combos);
+    // A round trip, so the key is free again when this returns.
+    let _ = connection.get_input_focus().map(|cookie| cookie.reply());
+    Ok(())
 }
 
 fn ungrab_all(connection: &RustConnection, root: Window, combos: &[(u8, u16)]) {
@@ -1839,32 +1855,50 @@ fn ungrab_all(connection: &RustConnection, root: Window, combos: &[(u8, u16)]) {
     }
 }
 
-/// A shortcut of a session and what it has grabbed now.
+/// One key of a shortcut and what it has grabbed now. A shortcut with
+/// several keys has one for each.
 struct Held {
     id: String,
-    trigger: Option<&'static str>,
+    trigger: String,
     target: Option<Target>,
+    /// Why it has no target, while it has none.
+    problem: Option<KeyProblem>,
 }
 
 /// The grabs of a session, which the listening thread changes when the
 /// keymap changes.
 struct State {
     closed: bool,
+    /// The shortcuts' IDs in the order they were bound, also those without
+    /// a key.
+    ids: Vec<String>,
     shortcuts: Vec<Held>,
 }
 
 impl State {
+    /// Each shortcut with the keys it has grabbed, joined by `, ` as KDE
+    /// describes several keys, see [`crate::shortcuts::trigger_keys`].
     fn bindings(&self) -> Vec<Binding> {
+        self.ids
+            .iter()
+            .map(|id| Binding {
+                id: id.clone(),
+                trigger_description: self
+                    .shortcuts
+                    .iter()
+                    .filter(|held| held.id == *id)
+                    .filter_map(|held| held.target.as_ref())
+                    .map(|target| target.shown.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            })
+            .collect()
+    }
+
+    fn problems(&self) -> Vec<(String, String, KeyProblem)> {
         self.shortcuts
             .iter()
-            .map(|held| Binding {
-                id: held.id.clone(),
-                trigger_description: held
-                    .target
-                    .as_ref()
-                    .map(|target| target.shown.clone())
-                    .unwrap_or_default(),
-            })
+            .filter_map(|held| Some((held.id.clone(), held.trigger.clone(), held.problem?)))
             .collect()
     }
 
@@ -1901,9 +1935,10 @@ pub struct Grabs {
 }
 
 impl Grabs {
-    /// Grabs the suggested keys of `shortcuts`. A shortcut without one, or
-    /// whose key another app holds, gets no key. Returns the bindings and the
-    /// presses and releases.
+    /// Grabs the keys of `shortcuts`, each on its own: a key that another
+    /// app holds or that the keyboard layout lacks is left out and reported
+    /// by [`Grabs::problems`], and a shortcut may end up without a key.
+    /// Returns the bindings and the presses and releases.
     pub fn bind(
         shortcuts: &[NewBinding],
     ) -> Result<(Self, Vec<Binding>, async_channel::Receiver<Signal>), String> {
@@ -1911,36 +1946,51 @@ impl Grabs {
         let window = hidden_window(&connection, root)?;
         watch_keyboard(&connection)?;
         let (keymap, mods) = read_keyboard(&connection)?;
-        let held = shortcuts
-            .iter()
-            .map(|shortcut| {
-                let target = shortcut.trigger.and_then(|trigger| {
-                    let target = resolve(&keymap, &mods, trigger)
-                        .inspect_err(|&problem| log_unbound(&shortcut.id, trigger, problem))
-                        .ok()?;
-                    if grab_all(&connection, root, &target.combos()) {
-                        Some(target)
-                    } else {
+        let mut held: Vec<Held> = Vec::new();
+        for shortcut in shortcuts {
+            for trigger in &shortcut.triggers {
+                let (target, problem) = match resolve(&keymap, &mods, trigger) {
+                    Err(unbound) => {
+                        log_unbound(&shortcut.id, trigger, unbound);
+                        (None, Some(unbound.problem()))
+                    }
+                    // A second key on the same combination would only
+                    // replace the first grab.
+                    Ok(target) if held.iter().any(|h| h.target.as_ref() == Some(&target)) => {
                         eprintln!(
-                            "typewhisper: {} is taken by another app, {} gets no key",
+                            "typewhisper: {} is already a key of this session, {} does not get it",
                             target.shown, shortcut.id
                         );
-                        None
+                        (None, Some(KeyProblem::Unknown))
                     }
-                });
-                Held {
+                    Ok(target) => match grab_all(&connection, root, &target.combos()) {
+                        Ok(()) => (Some(target), None),
+                        Err(problem) => {
+                            if problem == KeyProblem::Taken {
+                                eprintln!(
+                                    "typewhisper: {} is taken by another app, {} does not get it",
+                                    target.shown, shortcut.id
+                                );
+                            }
+                            (None, Some(problem))
+                        }
+                    },
+                };
+                held.push(Held {
                     id: shortcut.id.clone(),
-                    trigger: shortcut.trigger,
+                    trigger: trigger.clone(),
                     target,
-                }
-            })
-            .collect();
+                    problem,
+                });
+            }
+        }
         connection.flush().map_err(failed)?;
         let connection = Arc::new(connection);
         let (sender, receiver) = async_channel::unbounded();
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let state = State {
             closed: false,
+            ids: shortcuts.iter().map(|s| s.id.clone()).collect(),
             shortcuts: held,
         };
         state.publish_bare(session, &sender);
@@ -1972,6 +2022,11 @@ impl Grabs {
     /// layout.
     pub fn bindings(&self) -> Vec<Binding> {
         lock(&self.state).bindings()
+    }
+
+    /// The keys that have no grab now, as shortcut ID, trigger and why.
+    pub fn problems(&self) -> Vec<(String, String, KeyProblem)> {
+        lock(&self.state).problems()
     }
 
     /// Gives the keys back and ends the listening thread.
@@ -2028,6 +2083,40 @@ fn hand_on(session: u64, keycode: u8, event: ShortcutEvent) {
     }
 }
 
+/// The grabbed keys that are down, by keycode, and the hotkey each went
+/// down for. A hotkey can have several keys; it is down while any of them
+/// is, so it goes down with the first and up with the last.
+#[derive(Default)]
+struct HeldKeys(Vec<(u8, String)>);
+
+impl HeldKeys {
+    /// Whether `keycode` is down for a hotkey. X repeats a held key as
+    /// presses, with the modifiers held at that moment.
+    fn is_held(&self, keycode: u8) -> bool {
+        self.0.iter().any(|(key, _)| *key == keycode)
+    }
+
+    /// Notes `keycode` going down for `id`. True when the hotkey goes down
+    /// with it, false when another of its keys already holds it down.
+    fn press(&mut self, keycode: u8, id: &str) -> bool {
+        if self.is_held(keycode) {
+            return false;
+        }
+        let first = !self.0.iter().any(|(_, held)| held == id);
+        self.0.push((keycode, id.to_owned()));
+        first
+    }
+
+    /// Notes `keycode` going up: the hotkey it was down for, and whether
+    /// that goes up with it. None when the key was not down for a hotkey.
+    fn release(&mut self, keycode: u8) -> Option<(String, bool)> {
+        let index = self.0.iter().position(|(key, _)| *key == keycode)?;
+        let (_, id) = self.0.remove(index);
+        let last = !self.0.iter().any(|(_, held)| *held == id);
+        Some((id, last))
+    }
+}
+
 /// The thread of a session that hears its keys and the keymap's changes.
 struct Listener {
     connection: Arc<RustConnection>,
@@ -2043,8 +2132,7 @@ impl Listener {
     /// keymap changes, until [`Grabs::close`].
     fn listen(self) {
         let connection = &*self.connection;
-        let mut repeats = RepeatFilter::default();
-        let mut held: Vec<(u8, String)> = Vec::new();
+        let mut held = HeldKeys::default();
         // A keymap change comes as a burst of events: the ones queued are
         // handled first, then the grabs follow once.
         let mut dirty = false;
@@ -2076,6 +2164,9 @@ impl Listener {
                     dirty = true;
                     None
                 }
+                // A key already held for a hotkey only repeats: the
+                // modifiers pressed since do not make it another hotkey.
+                Event::KeyPress(press) if held.is_held(press.detail) => None,
                 Event::KeyPress(press) => {
                     let state = u16::from(press.state);
                     let id = lock(&self.state)
@@ -2087,33 +2178,26 @@ impl Listener {
                                 .is_some_and(|t| t.matches(press.detail, state))
                         })
                         .map(|h| h.id.clone());
-                    if id.is_none() {
-                        hand_on(self.session, press.detail, ShortcutEvent::Pressed);
-                    }
-                    id.and_then(|id| {
-                        if !held.iter().any(|(k, _)| *k == press.detail) {
-                            held.push((press.detail, id.clone()));
+                    match id {
+                        Some(id) => held
+                            .press(press.detail, &id)
+                            .then_some(Signal::Key(id, ShortcutEvent::Pressed)),
+                        None => {
+                            hand_on(self.session, press.detail, ShortcutEvent::Pressed);
+                            None
                         }
-                        repeats
-                            .filter(&id, true)
-                            .map(|event| Signal::Key(id, event))
-                    })
+                    }
                 }
                 // A release counts whatever modifiers went up first, and the
                 // key it was pressed on, also after a regrab.
-                Event::KeyRelease(release) => {
-                    let index = held
-                        .iter()
-                        .position(|(keycode, _)| *keycode == release.detail);
-                    if index.is_none() {
+                Event::KeyRelease(release) => match held.release(release.detail) {
+                    Some((id, true)) => Some(Signal::Key(id, ShortcutEvent::Released)),
+                    Some((_, false)) => None,
+                    None => {
                         hand_on(self.session, release.detail, ShortcutEvent::Released);
+                        None
                     }
-                    index.map(|index| held.remove(index).1).and_then(|id| {
-                        repeats
-                            .filter(&id, false)
-                            .map(|event| Signal::Key(id, event))
-                    })
-                }
+                },
                 Event::ClientMessage(message) if message.window == self.window => break,
                 _ => None,
             };
@@ -2128,7 +2212,8 @@ impl Listener {
     }
 
     /// Grabs the keys the shortcuts have under the keymap now, and tells the
-    /// app when one moved. Errs when the app no longer listens.
+    /// app when one moved or why a key has no grab changed. Errs when the
+    /// app no longer listens.
     fn refresh(&self) -> Result<(), ()> {
         let connection = &*self.connection;
         let (keymap, mods) = match read_keyboard(connection) {
@@ -2143,15 +2228,18 @@ impl Listener {
             if state.closed {
                 return Ok(());
             }
-            let before = state.bindings();
+            let before = (state.bindings(), state.problems());
             let mut regrabbed = false;
             for held in &mut state.shortcuts {
-                let Some(trigger) = held.trigger else {
-                    continue;
-                };
-                let resolved = resolve(&keymap, &mods, trigger);
+                let trigger = held.trigger.clone();
+                let resolved = resolve(&keymap, &mods, &trigger);
                 let new = resolved.as_ref().ok().cloned();
                 if new == held.target {
+                    // A key without a grab still has one: say why now, as a
+                    // key another app took may have left the layout.
+                    if new.is_none() {
+                        held.problem = resolved.err().map(Unbound::problem);
+                    }
                     continue;
                 }
                 regrabbed = true;
@@ -2166,13 +2254,14 @@ impl Listener {
                     .collect();
                 let old_keycode = held.target.as_ref().map(|t| t.keycode);
                 if let Some(target) = &new
-                    && !grab_all(connection, self.root, &fresh)
+                    && let Err(problem) = grab_all(connection, self.root, &fresh)
                 {
                     // The old keycode types something else now: let it go too.
                     ungrab_all(connection, self.root, &old_combos);
                     held.target = None;
+                    held.problem = Some(problem);
                     eprintln!(
-                        "typewhisper: the keyboard changed, {} is taken by another app, {} gets no key",
+                        "typewhisper: the keyboard changed, {} is taken by another app, {} does not get it",
                         target.shown, held.id
                     );
                     continue;
@@ -2185,7 +2274,7 @@ impl Listener {
                 ungrab_all(connection, self.root, &stale);
                 let keycode =
                     |k: Option<u8>| k.map_or_else(|| "none".to_owned(), |k| k.to_string());
-                match (&new, resolved) {
+                match (&new, &resolved) {
                     (Some(target), _) if old_keycode == Some(target.keycode) => eprintln!(
                         "typewhisper: the lock keys moved, {} stays on {}",
                         held.id, target.shown
@@ -2197,17 +2286,19 @@ impl Listener {
                         keycode(old_keycode),
                         target.keycode
                     ),
-                    (None, Err(problem)) => log_unbound(&held.id, trigger, problem),
+                    (None, Err(problem)) => log_unbound(&held.id, &trigger, *problem),
                     (None, Ok(_)) => {}
                 }
+                held.problem = resolved.err().map(Unbound::problem);
                 held.target = new;
             }
             if regrabbed {
                 state.publish_bare(self.session, &self.signals);
                 let _ = connection.flush();
             }
-            let after = state.bindings();
-            (after != before).then_some(after)
+            let after = (state.bindings(), state.problems());
+            // The app reads the problems again on any change.
+            (after != before).then_some(after.0)
         };
         match changed {
             Some(bindings) => self
@@ -2236,6 +2327,16 @@ mod tests {
             offset: 0,
             until: Instant::now(),
         }
+    }
+
+    #[test]
+    fn server_times_compare_across_the_wrap() {
+        assert!(not_before(10, 10));
+        assert!(not_before(11, 10));
+        assert!(!not_before(9, 10));
+        // Taken just before the wrap, cleared just after it.
+        assert!(not_before(5, u32::MAX - 5));
+        assert!(!not_before(u32::MAX - 5, 5));
     }
 
     #[test]
@@ -2286,7 +2387,22 @@ mod tests {
         assert_eq!(sym, 0xff1b);
         assert_eq!(shown, "Esc");
         assert_eq!(parse_trigger("SHIFT+F9").unwrap().1, 0xffc6);
-        assert_eq!(parse_trigger("LOGO+d").unwrap().2, "Meta+D");
+        assert_eq!(parse_trigger("LOGO+d").unwrap().2, "Super+D");
+        let (modifiers, sym, shown) = parse_trigger("CTRL+comma").unwrap();
+        assert_eq!(
+            (modifiers, sym, shown.as_str()),
+            (vec![Logical::Ctrl], 0x2c, "Ctrl+,")
+        );
+        assert_eq!(
+            parse_trigger("CTRL+,").unwrap().1,
+            0x2c,
+            "as written before"
+        );
+        assert_eq!(parse_trigger("LOGO+ssharp").unwrap().2, "Super+ß");
+        assert_eq!(parse_trigger("XF86AudioPlay").unwrap().1, 0x1008ff14);
+        assert_eq!(parse_trigger("CTRL+ALT+KP_1").unwrap().1, 0xffb1);
+        assert_eq!(parse_trigger("CTRL+Page_Up").unwrap().2, "Ctrl+Page Up");
+        assert_eq!(parse_trigger("NUM+CTRL+d").unwrap().0, [Logical::Ctrl]);
         assert!(parse_trigger("HYPER+d").is_none());
         assert!(parse_trigger("CTRL+Nonsense").is_none());
     }
@@ -2440,6 +2556,11 @@ mod tests {
             12
         );
         assert_eq!(resolve(&keymap, &usual, "CTRL+F13"), Err(Unbound::NoKey));
+        assert_eq!(Unbound::NoKey.problem(), KeyProblem::NotInLayout);
+        assert_eq!(
+            resolve(&keymap, &usual, "CTRL+Nonsense"),
+            Err(Unbound::Unreadable)
+        );
     }
 
     #[test]
@@ -2656,10 +2777,14 @@ mod tests {
                 target: request.target,
                 property: request.property,
             };
+            // Checked, a round trip: the thread drops the connection next,
+            // and closing a socket with events still unread resets it, which
+            // can lose the answer before the server handled it.
             connection
                 .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                .unwrap()
+                .check()
                 .unwrap();
-            connection.flush().unwrap();
             got
         });
         started.recv().unwrap();
@@ -2943,7 +3068,7 @@ mod tests {
         let shortcut = NewBinding {
             id: "test".into(),
             description: "test".into(),
-            trigger: Some("CTRL+SHIFT+Pause"),
+            triggers: vec!["CTRL+SHIFT+Pause".into()],
         };
         let (grabs, bindings, signals) = Grabs::bind(&[shortcut]).unwrap();
         assert_eq!(bindings[0].trigger_description, "Ctrl+Shift+Pause");
@@ -2982,10 +3107,10 @@ mod tests {
     #[test]
     #[ignore = "needs an X11 display"]
     fn esc_reaches_its_session_while_a_hotkey_is_held() {
-        let binding = |id: &str, trigger| NewBinding {
+        let binding = |id: &str, trigger: &str| NewBinding {
             id: id.into(),
             description: id.into(),
-            trigger: Some(trigger),
+            triggers: vec![trigger.into()],
         };
         let (hotkey, _, _hotkey_signals) =
             Grabs::bind(&[binding("hold", "CTRL+SHIFT+Pause")]).unwrap();
@@ -3017,6 +3142,75 @@ mod tests {
         );
         hotkey.close();
         escape.close();
+    }
+
+    #[test]
+    fn a_held_key_goes_up_once_for_its_hotkey() {
+        let mut held = HeldKeys::default();
+        assert!(held.press(70, "hold"));
+        assert!(held.is_held(70));
+        assert!(!held.press(70, "toggle"));
+        assert_eq!(held.release(70), Some(("hold".into(), true)));
+        assert_eq!(held.release(70), None);
+        assert!(held.press(70, "toggle"));
+    }
+
+    #[test]
+    fn a_hotkey_with_two_keys_is_down_while_either_is() {
+        let mut held = HeldKeys::default();
+        assert!(held.press(75, "hold"));
+        assert!(!held.press(33, "hold"));
+        assert_eq!(held.release(75), Some(("hold".into(), false)));
+        assert_eq!(held.release(33), Some(("hold".into(), true)));
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn a_held_key_stays_its_hotkey_when_a_modifier_joins() {
+        let binding = |id: &str, trigger: &str| NewBinding {
+            id: id.into(),
+            description: id.into(),
+            triggers: vec![trigger.into()],
+        };
+        let (grabs, _, signals) = Grabs::bind(&[
+            binding("hold", "CTRL+Pause"),
+            binding("toggle", "CTRL+SHIFT+Pause"),
+        ])
+        .unwrap();
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        let fake = |kind, keysym| {
+            let keycode = keymap.keycode(keysym).unwrap();
+            connection
+                .xtest_fake_input(kind, keycode, CURRENT_TIME, root, 0, 0, 0)
+                .unwrap();
+            connection.flush().unwrap();
+            std::thread::sleep(KEY_GAP);
+        };
+        fake(xproto::KEY_PRESS_EVENT, XK_CONTROL_L);
+        fake(xproto::KEY_PRESS_EVENT, 0xff13);
+        fake(xproto::KEY_PRESS_EVENT, XK_SHIFT_L);
+        // What auto-repeat sends: Pause again, now with Shift.
+        fake(xproto::KEY_PRESS_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, XK_SHIFT_L);
+        // Toggle's own press afterwards still counts.
+        fake(xproto::KEY_PRESS_EVENT, XK_SHIFT_L);
+        fake(xproto::KEY_PRESS_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, 0xff13);
+        fake(xproto::KEY_RELEASE_EVENT, XK_SHIFT_L);
+        fake(xproto::KEY_RELEASE_EVENT, XK_CONTROL_L);
+        let key = |id: &str, event| Some(Signal::Key(id.into(), event));
+        assert_eq!(next_signal(&signals), key("hold", ShortcutEvent::Pressed));
+        assert_eq!(next_signal(&signals), key("hold", ShortcutEvent::Released));
+        assert_eq!(next_signal(&signals), key("toggle", ShortcutEvent::Pressed));
+        assert_eq!(
+            next_signal(&signals),
+            key("toggle", ShortcutEvent::Released)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(signals.try_recv().ok(), None);
+        grabs.close();
     }
 
     /// Waits up to two seconds for the next signal.
@@ -3076,14 +3270,21 @@ mod tests {
             .rev()
             .find(|&keycode| keymap.keysyms_of(keycode).iter().all(|&s| s == 0))
             .expect("a keycode without keysyms");
-        let trigger: &'static str = format!("CTRL+SHIFT+F{number}").leak();
         let shortcut = NewBinding {
             id: "moving".into(),
             description: "moving".into(),
-            trigger: Some(trigger),
+            triggers: vec![format!("CTRL+SHIFT+F{number}")],
         };
         let (grabs, bindings, signals) = Grabs::bind(&[shortcut]).unwrap();
         assert_eq!(bindings[0].trigger_description, "");
+        assert_eq!(
+            grabs.problems(),
+            [(
+                "moving".into(),
+                format!("CTRL+SHIFT+F{number}"),
+                KeyProblem::NotInLayout
+            )]
+        );
         let per_keycode = keymap.per_keycode;
         let restore = Restore {
             connection: &connection,
@@ -3106,6 +3307,7 @@ mod tests {
         };
         assert_eq!(next_signal(&signals), changed(&shown));
         assert_eq!(grabs.bindings()[0].trigger_description, shown);
+        assert!(grabs.problems().is_empty());
         let control = keymap.keycode(XK_CONTROL_L).unwrap();
         let shift = keymap.keycode(XK_SHIFT_L).unwrap();
         for keycode in [control, shift, free] {
@@ -3121,6 +3323,71 @@ mod tests {
         assert_eq!(next_signal(&signals), changed(""));
         assert_eq!(grabs.bindings()[0].trigger_description, "");
         grabs.close();
+    }
+
+    /// A key that comes into the layout while another client holds it, and
+    /// leaves it again: its problem follows both changes, and the app hears
+    /// of each, although the key never gets a grab.
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn reports_why_a_key_without_a_grab_has_none() {
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        let (number, sym) = (20..=24)
+            .map(|n| (n, 0xffbe + n - 1))
+            .find(|&(_, sym)| keymap.keycode(sym).is_none())
+            .expect("a free keysym among F20 to F24");
+        let free = (keymap.first..=connection.setup().max_keycode)
+            .rev()
+            .find(|&keycode| keymap.keysyms_of(keycode).iter().all(|&s| s == 0))
+            .expect("a keycode without keysyms");
+        let trigger = format!("CTRL+SHIFT+F{number}");
+        // Another app holds Ctrl+Shift on the free keycode.
+        let (other, _) = connect().unwrap();
+        other
+            .grab_key(
+                false,
+                root,
+                ModMask::CONTROL | ModMask::SHIFT,
+                free,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        let shortcut = NewBinding {
+            id: "held".into(),
+            description: "held".into(),
+            triggers: vec![trigger.clone()],
+        };
+        let (grabs, _, signals) = Grabs::bind(&[shortcut]).unwrap();
+        let problems = |problem| vec![("held".to_owned(), trigger.clone(), problem)];
+        assert_eq!(grabs.problems(), problems(KeyProblem::NotInLayout));
+        let per_keycode = keymap.per_keycode;
+        let restore = Restore {
+            connection: &connection,
+            keycode: free,
+            keysyms: vec![0; per_keycode],
+        };
+        let mut keysyms = vec![0; per_keycode];
+        keysyms[0] = sym;
+        connection
+            .change_keyboard_mapping(1, free, u8::try_from(per_keycode).unwrap(), &keysyms)
+            .unwrap()
+            .check()
+            .unwrap();
+        let unbound = Some(Signal::Changed(vec![Binding {
+            id: "held".into(),
+            trigger_description: String::new(),
+        }]));
+        assert_eq!(next_signal(&signals), unbound);
+        assert_eq!(grabs.problems(), problems(KeyProblem::Taken));
+        drop(restore);
+        assert_eq!(next_signal(&signals), unbound);
+        assert_eq!(grabs.problems(), problems(KeyProblem::NotInLayout));
+        grabs.close();
+        drop(other);
     }
 
     /// Turns Num Lock on for the test, whichever modifier it sets, and back
@@ -3152,7 +3419,7 @@ mod tests {
         let shortcut = NewBinding {
             id: "test".into(),
             description: "test".into(),
-            trigger: Some("CTRL+SHIFT+Pause"),
+            triggers: vec!["CTRL+SHIFT+Pause".into()],
         };
         let (grabs, _, signals) = Grabs::bind(&[shortcut]).unwrap();
         let keys = [XK_CONTROL_L, XK_SHIFT_L, 0xff13].map(|sym| keymap.keycode(sym).unwrap());
@@ -3165,6 +3432,127 @@ mod tests {
         let key = |event| Some(Signal::Key("test".into(), event));
         assert_eq!(next_signal(&signals), key(ShortcutEvent::Pressed));
         assert_eq!(next_signal(&signals), key(ShortcutEvent::Released));
+        grabs.close();
+    }
+
+    /// Holds `combos` on a connection of its own until dropped, as another
+    /// app would.
+    struct Holder {
+        connection: RustConnection,
+        root: Window,
+        combos: Vec<(u8, u16)>,
+    }
+
+    impl Holder {
+        fn new(trigger: &str) -> Self {
+            let (connection, root) = connect().unwrap();
+            let (keymap, mods) = read_keyboard(&connection).unwrap();
+            let combos = resolve(&keymap, &mods, trigger).unwrap().combos();
+            grab_all(&connection, root, &combos).expect("the test key is free");
+            Self {
+                connection,
+                root,
+                combos,
+            }
+        }
+    }
+
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            ungrab_all(&self.connection, self.root, &self.combos);
+            let _ = self
+                .connection
+                .get_input_focus()
+                .map(|cookie| cookie.reply());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn probe_reports_a_key_another_client_holds() {
+        assert_eq!(probe("CTRL+SHIFT+Pause"), Ok(()));
+        let holder = Holder::new("CTRL+SHIFT+Pause");
+        assert_eq!(probe("CTRL+SHIFT+Pause"), Err(KeyProblem::Taken));
+        assert_eq!(probe("CTRL+SHIFT+Scroll_Lock"), Ok(()));
+        drop(holder);
+        assert_eq!(probe("CTRL+SHIFT+Pause"), Ok(()));
+        assert_eq!(probe("CTRL+Nonsense"), Err(KeyProblem::Unknown));
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn bind_reports_a_taken_key_and_keeps_the_others() {
+        let holder = Holder::new("CTRL+SHIFT+Pause");
+        let shortcut = NewBinding {
+            id: "x".into(),
+            description: "x".into(),
+            triggers: vec![
+                "CTRL+SHIFT+Pause".into(),
+                "CTRL+SHIFT+Scroll_Lock".into(),
+                "CTRL+Nonsense".into(),
+            ],
+        };
+        let (grabs, bindings, _signals) = Grabs::bind(&[shortcut]).unwrap();
+        assert_eq!(bindings[0].trigger_description, "Ctrl+Shift+Scroll Lock");
+        assert_eq!(
+            grabs.problems(),
+            [
+                ("x".into(), "CTRL+SHIFT+Pause".into(), KeyProblem::Taken),
+                ("x".into(), "CTRL+Nonsense".into(), KeyProblem::Unknown),
+            ]
+        );
+        grabs.close();
+        drop(holder);
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn binds_several_keys_for_one_action() {
+        let shortcuts = [
+            NewBinding {
+                id: "both".into(),
+                description: "both".into(),
+                triggers: vec!["CTRL+SHIFT+Pause".into(), "CTRL+SHIFT+Scroll_Lock".into()],
+            },
+            NewBinding {
+                id: "none".into(),
+                description: "none".into(),
+                triggers: Vec::new(),
+            },
+        ];
+        let (grabs, bindings, signals) = Grabs::bind(&shortcuts).unwrap();
+        assert_eq!(
+            bindings,
+            [
+                Binding {
+                    id: "both".into(),
+                    trigger_description: "Ctrl+Shift+Pause, Ctrl+Shift+Scroll Lock".into(),
+                },
+                Binding {
+                    id: "none".into(),
+                    trigger_description: String::new(),
+                },
+            ]
+        );
+        assert_eq!(
+            crate::shortcuts::trigger_keys(&bindings[0].trigger_description),
+            ["Ctrl+Shift+Pause", "Ctrl+Shift+Scroll Lock"]
+        );
+        assert!(grabs.problems().is_empty());
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        let key = |event| Some(Signal::Key("both".into(), event));
+        for last in [0xff13, XK_SCROLL_LOCK] {
+            let keys = [XK_CONTROL_L, XK_SHIFT_L, last].map(|sym| keymap.keycode(sym).unwrap());
+            for keycode in keys {
+                fake_key(&connection, root, xproto::KEY_PRESS_EVENT, keycode);
+            }
+            for keycode in keys.into_iter().rev() {
+                fake_key(&connection, root, xproto::KEY_RELEASE_EVENT, keycode);
+            }
+            assert_eq!(next_signal(&signals), key(ShortcutEvent::Pressed));
+            assert_eq!(next_signal(&signals), key(ShortcutEvent::Released));
+        }
         grabs.close();
     }
 

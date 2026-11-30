@@ -5,8 +5,9 @@
 //! GNOME stores exactly the list a session binds and refuses a second bind in
 //! the same session, so a session binds its whole list once.
 //!
-//! X11 sessions have no such portal; there the app grabs the suggested keys
-//! itself, see [`crate::x11::Grabs`], and the keys cannot be changed.
+//! X11 sessions have no such portal; there the app grabs the keys itself,
+//! see [`crate::x11::Grabs`], and records them in its own window, see
+//! [`crate::keys`] and [`records_keys`].
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -33,12 +34,38 @@ pub const DICTATE: &str = "dictate";
 pub const DEFAULT_TRIGGER: &str = "CTRL+ALT+d";
 
 /// A shortcut to bind: its ID, what the desktop's dialog and settings call it,
-/// and the key the app suggests, if any.
+/// and its keys as triggers in the XDG shortcuts format. The portal gets the
+/// first as the key the app suggests; an X11 session grabs every one.
 #[derive(Debug, Clone)]
 pub struct NewBinding {
     pub id: String,
     pub description: String,
-    pub trigger: Option<&'static str>,
+    pub triggers: Vec<String>,
+}
+
+/// Why a key of a shortcut got no grab in an X11 session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyProblem {
+    /// Another app holds the combination.
+    Taken,
+    /// No key of the keyboard layout types it.
+    NotInLayout,
+    /// The trigger cannot be read, or the X server refused the grab for
+    /// another reason, which the log names.
+    Unknown,
+}
+
+/// The app records the hotkeys' keys itself and grabs them: an X11 session,
+/// whose desktop has no settings for the app's shortcuts.
+pub fn records_keys() -> bool {
+    crate::x11::is_session()
+}
+
+/// How the app shows a trigger such as `CTRL+ALT+d`: `Ctrl+Alt+D`, with the
+/// modifiers translated as in the desktops' descriptions. `None` if it
+/// cannot be read.
+pub fn trigger_label(trigger: &str) -> Option<String> {
+    crate::keys::Shortcut::parse(trigger).map(|shortcut| shortcut.label())
 }
 
 /// A shortcut the desktop has bound, with what it shows for the binding:
@@ -170,7 +197,8 @@ impl ShortcutSession {
         let new: Vec<NewShortcut> = shortcuts
             .iter()
             .map(|s| {
-                NewShortcut::new(s.id.as_str(), s.description.as_str()).preferred_trigger(s.trigger)
+                NewShortcut::new(s.id.as_str(), s.description.as_str())
+                    .preferred_trigger(s.triggers.first().map(String::as_str))
             })
             .collect();
         let response = match portal
@@ -224,6 +252,16 @@ impl ShortcutSession {
         let options =
             ConfigureShortcutsOptions::default().set_activation_token(token.map(Into::into));
         portal.configure_shortcuts(session, None, options).await
+    }
+
+    /// The keys of the session's shortcuts that got no grab, as shortcut ID,
+    /// trigger and why, as they are now. Always empty on the portal, where
+    /// the desktop assigns the keys.
+    pub fn problems(&self) -> Vec<(String, String, KeyProblem)> {
+        match &self.0 {
+            Backend::Portal { .. } => Vec::new(),
+            Backend::X11(grabs) => grabs.problems(),
+        }
     }
 
     /// Frees the session's keys at once.
@@ -379,12 +417,12 @@ pub fn readable_trigger(description: &str) -> String {
         .join(" ")
 }
 
-fn modifier_name(name: &str) -> Option<String> {
+pub(crate) fn modifier_name(name: &str) -> Option<String> {
     Some(match name.to_ascii_lowercase().as_str() {
         "control" | "ctrl" | "primary" => tr("Ctrl"),
         "alt" | "mod1" => "Alt".to_owned(),
         "shift" => tr("Shift"),
-        "super" | "mod4" => "Super".to_owned(),
+        "super" | "mod4" | "logo" => "Super".to_owned(),
         "meta" => "Meta".to_owned(),
         "hyper" => "Hyper".to_owned(),
         _ => return None,
