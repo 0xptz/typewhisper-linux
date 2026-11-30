@@ -133,13 +133,9 @@ pub fn language_hint(language: Option<&str>) -> Option<&str> {
 
 /// Reads the answer; one without a `text` string is an error, as on Windows.
 pub fn parse_transcript(body: &str) -> Result<Transcript, Failure> {
-    let has_text = serde_json::from_str::<Value>(body).is_ok_and(|json| json["text"].is_string());
-    if !has_text {
-        return Err(Failure::InvalidResponse(
-            "The provider returned no valid transcription text.".into(),
-        ));
-    }
-    let transcript = openai::parse_response(body)?;
+    let transcript = openai::parse_response(body).map_err(|_| {
+        Failure::InvalidResponse("The provider returned no valid transcription text.".into())
+    })?;
     Ok(Transcript {
         no_speech_probability: transcript.no_speech_probability(),
         segments: transcript.timed_segments(),
