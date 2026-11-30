@@ -31,6 +31,14 @@
 //! Names of earlier versions of the script, in [`FORMER`], are unloaded once
 //! the current one runs.
 //!
+//! A `loadScript` that times out may still load the script once KWin gets to
+//! it, without running it. It counts as loaded, so the attempt unloads it
+//! again, and the next attempt does not take it for a leftover; KWin handles
+//! the calls of one connection in order, so the unload comes first.
+//!
+//! The app loads the script, and takes reports from the owner of
+//! `org.kde.KWin`, only in a Plasma session: elsewhere no KWin holds the name,
+//! and any program on the session bus could claim it to report false windows.
 //! Inside Flatpak the app may not talk to KWin, so there are no reports there.
 //! The script uses the Plasma 6 API.
 
@@ -56,7 +64,8 @@ const NAMES: [&str; 4] = [
 ];
 /// Names of earlier versions of the script.
 const FORMER: &[&str] = &[];
-const TIMEOUT_MS: i32 = 2000;
+/// Tests use a short one, so that a call KWin does not answer ends quickly.
+const TIMEOUT_MS: i32 = if cfg!(test) { 500 } else { 2000 };
 /// When the attempts to load the script start, counted from the moment KWin
 /// claimed its name. Each call may take up to [`TIMEOUT_MS`] on top.
 const ATTEMPTS: [Duration; 4] = [
@@ -93,9 +102,22 @@ fn script_path() -> PathBuf {
         .join("kwin-focus.js")
 }
 
-/// The app may talk to KWin: it does not run inside Flatpak.
+/// The app may talk to KWin: it does not run inside Flatpak, and the session
+/// is Plasma's, whose KWin owns `org.kde.KWin`.
 pub fn available() -> bool {
     std::env::var_os("FLATPAK_ID").is_none()
+        && plasma(
+            std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref(),
+            std::env::var_os("KDE_FULL_SESSION").is_some(),
+        )
+}
+
+/// Plasma names itself `KDE` in `XDG_CURRENT_DESKTOP` and sets
+/// `KDE_FULL_SESSION`.
+fn plasma(current_desktop: Option<&str>, full_session: bool) -> bool {
+    full_session
+        || current_desktop
+            .is_some_and(|desktops| desktops.split(':').any(|d| d.eq_ignore_ascii_case("KDE")))
 }
 
 /// Calls `appeared` with KWin's unique bus name each time `org.kde.KWin` gets
@@ -274,7 +296,8 @@ async fn attempt_load(
 }
 
 /// Loads the script as `name` and runs it. The flag in the error tells
-/// whether KWin loaded it.
+/// whether KWin may have loaded it: also when `loadScript` got no answer in
+/// time, as KWin may still be busy with it.
 async fn start(
     connection: &gio::DBusConnection,
     kwin: &str,
@@ -288,7 +311,10 @@ async fn start(
         (path.to_string_lossy().as_ref(), name).to_variant(),
     )
     .await
-    .map_err(|error| (error, false))?;
+    .map_err(|error| {
+        let may_be_loaded = unanswered(&error);
+        (error, may_be_loaded)
+    })?;
     let id = reply.get::<(i32,)>().map_or(-1, |(id,)| id);
     if id < 0 {
         return Err((
@@ -349,6 +375,15 @@ fn transient(error: &glib::Error) -> bool {
     ]
     .into_iter()
     .any(|kind| error.matches(kind))
+        || error.matches(gio::IOErrorEnum::TimedOut)
+}
+
+/// The call may have reached KWin, which did not answer in time.
+fn unanswered(error: &glib::Error) -> bool {
+    use gio::DBusError as E;
+    [E::NoReply, E::Timeout, E::TimedOut]
+        .into_iter()
+        .any(|kind| error.matches(kind))
         || error.matches(gio::IOErrorEnum::TimedOut)
 }
 
@@ -455,6 +490,29 @@ mod tests {
         assert!(!transient(&glib::Error::new(gio::IOErrorEnum::Failed, "")));
     }
 
+    #[test]
+    fn only_unanswered_calls_may_have_loaded_the_script() {
+        assert!(unanswered(&glib::Error::new(gio::DBusError::NoReply, "")));
+        assert!(unanswered(&glib::Error::new(
+            gio::IOErrorEnum::TimedOut,
+            ""
+        )));
+        assert!(!unanswered(&glib::Error::new(
+            gio::DBusError::UnknownObject,
+            ""
+        )));
+    }
+
+    #[test]
+    fn only_a_plasma_session_has_kwin() {
+        assert!(plasma(Some("KDE"), false));
+        assert!(plasma(Some("ubuntu:KDE"), false));
+        assert!(plasma(None, true));
+        assert!(!plasma(Some("X-Cinnamon"), false));
+        assert!(!plasma(Some("ubuntu:GNOME"), false));
+        assert!(!plasma(None, false));
+    }
+
     const FAKE_XML: &str = r#"<node>
   <interface name="org.kde.kwin.Scripting">
     <method name="loadScript"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="i" direction="out"/></method>
@@ -480,6 +538,9 @@ mod tests {
         scripts: Vec<Rc<RefCell<FakeScript>>>,
         paths: HashMap<u32, (Rc<RefCell<FakeScript>>, gio::RegistrationId)>,
         loads: Vec<String>,
+        /// How many of the next loads KWin carries out without answering.
+        unanswered: u32,
+        held: Vec<gio::DBusMethodInvocation>,
         /// Reports of running TypeWhisper scripts, as the bridge counts them.
         reports: u64,
     }
@@ -512,7 +573,12 @@ mod tests {
                                     register_script(&connection, id, &script, &state);
                                 (script, registration)
                             });
-                            invocation.return_value(Some(&(id as i32,).to_variant()));
+                            if kwin.unanswered > 0 {
+                                kwin.unanswered -= 1;
+                                kwin.held.push(invocation);
+                            } else {
+                                invocation.return_value(Some(&(id as i32,).to_variant()));
+                            }
                         }
                         "isScriptLoaded" => {
                             let (name,) = params.get::<(String,)>().unwrap();
@@ -524,6 +590,17 @@ mod tests {
                             let before = kwin.scripts.len();
                             kwin.scripts.retain(|s| s.borrow().name != name);
                             let gone = kwin.scripts.len() != before;
+                            // An unloaded script frees its path.
+                            let freed: Vec<u32> = kwin
+                                .paths
+                                .iter()
+                                .filter(|(_, (script, _))| script.borrow().name == name)
+                                .map(|(id, _)| *id)
+                                .collect();
+                            for id in freed {
+                                let (_, registration) = kwin.paths.remove(&id).unwrap();
+                                connection.unregister_object(registration).unwrap();
+                            }
                             invocation.return_value(Some(&(gone,).to_variant()));
                         }
                         _ => unreachable!(),
@@ -583,23 +660,77 @@ mod tests {
         .unwrap()
     }
 
+    /// A `dbus-daemon` of its own, which goes with the test. `gio::TestDBus`
+    /// would set `DBUS_SESSION_BUS_ADDRESS`, which races with the tests that
+    /// run on other threads.
+    struct Bus {
+        daemon: std::process::Child,
+        config: PathBuf,
+    }
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+            let _ = std::fs::remove_file(&self.config);
+        }
+    }
+
     /// Runs `test` against a private bus, or skips it without `dbus-daemon`.
     fn on_a_bus<F: std::future::Future<Output = ()>>(test: impl FnOnce(String) -> F) {
-        let found = std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| dir.join("dbus-daemon").is_file())
-        });
-        if !found {
-            eprintln!("skipped: no dbus-daemon");
-            return;
-        }
-        let bus = gio::TestDBus::new(gio::TestDBusFlags::NONE);
-        bus.up();
-        let address = bus.bus_address().unwrap().to_string();
+        use std::io::BufRead;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static BUSES: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir();
+        let config = dir.join(format!(
+            "typewhisper-test-bus-{}-{}.conf",
+            std::process::id(),
+            BUSES.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::write(
+            &config,
+            format!(
+                r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir={}</listen>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#,
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let spawned = std::process::Command::new("dbus-daemon")
+            .arg(format!("--config-file={}", config.display()))
+            .args(["--nofork", "--print-address"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn();
+        let mut bus = match spawned {
+            Ok(daemon) => Bus { daemon, config },
+            Err(error) => {
+                let _ = std::fs::remove_file(&config);
+                eprintln!("skipped: no dbus-daemon: {error}");
+                return;
+            }
+        };
+        let mut address = String::new();
+        std::io::BufReader::new(bus.daemon.stdout.take().unwrap())
+            .read_line(&mut address)
+            .unwrap();
+        let address = address.trim().to_owned();
+        assert!(!address.is_empty(), "dbus-daemon gave no address");
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| context.block_on(test(address)))
             .unwrap();
-        bus.down();
+        drop(bus);
     }
 
     const QUICK: [Duration; 4] = [
@@ -761,6 +892,25 @@ mod tests {
             let loaded = load_with(&app, &owner, &reports, &|| true, &QUICK, REPORT).await;
             assert_eq!(loaded.unwrap(), Loaded::Kept);
             assert!(kwin.borrow().loads.is_empty());
+        });
+    }
+
+    #[test]
+    fn a_load_without_answer_is_not_taken_for_a_leftover() {
+        on_a_bus(|address| async move {
+            let app = connect(&address).await;
+            let host = connect(&address).await;
+            own_kwin(&host).await;
+            let kwin = Rc::new(RefCell::new(Kwin::default()));
+            fake_kwin(&host, &kwin, true);
+            // KWin loads the script but answers too late, as while it starts.
+            kwin.borrow_mut().unanswered = 1;
+            let owner = host.unique_name().unwrap().to_string();
+            let reports = || kwin.borrow().reports;
+            let loaded = load_with(&app, &owner, &reports, &|| true, &QUICK, REPORT).await;
+            assert_eq!(loaded.unwrap(), Loaded::Started(NAMES[0]));
+            assert_eq!(kwin.borrow().loads, [NAMES[0], NAMES[0]]);
+            assert_eq!(kwin.borrow().reports, 1);
         });
     }
 
