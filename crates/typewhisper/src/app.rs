@@ -213,8 +213,11 @@ struct State {
     terminal_apps: Option<Rc<TerminalApps>>,
     /// The profiles of the OpenAI-compatible engine, when its plugin is installed.
     server_profiles: Option<Rc<ServerProfiles>>,
-    /// True while KWin runs the script that reports the active window.
-    kwin_script: bool,
+    /// The current KWin and whether it may run the script that reports the
+    /// active window.
+    kwin: kwin_script::Tracker,
+    /// The watch of `org.kde.KWin`, which loads the script into each KWin.
+    kwin_watch: Option<gio::WatcherId>,
     /// The text of the last dictation, for "Copy Last Transcription".
     last_transcription: Option<String>,
     /// The status menu's tray icon, while the GNOME Shell extension does not
@@ -673,7 +676,11 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
                 tw_platform::x11::hand_off(tw_platform::x11::HAND_OFF_TIMEOUT)
             });
             feedback::quit(&app);
-            if app.state.borrow().kwin_script
+            let kwin_watch = app.state.borrow_mut().kwin_watch.take();
+            if let Some(watch) = kwin_watch {
+                gio::bus_unwatch_name(watch);
+            }
+            if app.state.borrow().kwin.loaded()
                 && let Some(connection) = application.dbus_connection()
             {
                 kwin_script::unload(&connection);
@@ -722,7 +729,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         );
     }
     if let Some(connection) = application.dbus_connection() {
-        glib::spawn_future_local(start_kwin_script(Rc::clone(&app), connection));
+        watch_kwin(&app, &connection);
     }
     glib::spawn_future_local(drive_setup(Rc::clone(&app), inputs));
     glib::spawn_future_local(handle_tray(Rc::clone(&app), tray_inputs));
@@ -782,21 +789,78 @@ async fn reveal_without_status_menu(app: Rc<App>, bus: Option<gio::DBusConnectio
     app.present(None, None);
 }
 
-/// On KDE Plasma, has KWin report the active window, so that terminals without
-/// AT-SPI objects, such as Konsole, are recognized.
-async fn start_kwin_script(app: Rc<App>, connection: gio::DBusConnection) {
-    let Some(kwin) = kwin_script::kwin_name(&connection).await else {
+/// Where KWin runs, has it report the active window, so that terminals without
+/// AT-SPI objects, such as Konsole, are recognized. The script is loaded into
+/// every KWin that owns `org.kde.KWin` while the app runs: also into one that
+/// starts after the app, and into the new one after a restart. Outside
+/// Plasma only an owner that runs KWin's program counts, see
+/// [`kwin_script::watch`]: any program could claim the name.
+fn watch_kwin(app: &Rc<App>, connection: &gio::DBusConnection) {
+    if !kwin_script::available() || app.state.borrow().bridge.is_none() {
         return;
-    };
-    // Accepted before the script starts, so its first report counts.
-    match app.state.borrow().bridge.as_ref() {
-        Some(bridge) => bridge.accept_kwin_reports(kwin),
-        None => return,
     }
-    // Set first, so that quitting while the script starts still unloads it.
-    app.state.borrow_mut().kwin_script = true;
-    if let Err(error) = kwin_script::load(&connection).await {
-        app.state.borrow_mut().kwin_script = false;
+    let appeared = Rc::downgrade(app);
+    let vanished = Rc::downgrade(app);
+    let watch = kwin_script::watch(
+        connection,
+        move |connection, owner| {
+            let Some(app) = appeared.upgrade() else {
+                return;
+            };
+            let generation = {
+                let mut state = app.state.borrow_mut();
+                // Accepted before the script starts, so its first report counts.
+                if let Some(bridge) = state.bridge.as_ref() {
+                    bridge.set_kwin(Some(owner.clone()));
+                }
+                state.kwin.appeared()
+            };
+            glib::spawn_future_local(load_kwin_script(app, connection, owner, generation));
+        },
+        move || {
+            let Some(app) = vanished.upgrade() else {
+                return;
+            };
+            let had_script = {
+                let mut state = app.state.borrow_mut();
+                if let Some(bridge) = state.bridge.as_ref() {
+                    bridge.set_kwin(None);
+                }
+                state.kwin.vanished()
+            };
+            if had_script {
+                kwin_script::forget();
+            }
+        },
+    );
+    app.state.borrow_mut().kwin_watch = Some(watch);
+}
+
+async fn load_kwin_script(
+    app: Rc<App>,
+    connection: gio::DBusConnection,
+    owner: String,
+    generation: u64,
+) {
+    let reports = || {
+        app.state
+            .borrow()
+            .bridge
+            .as_ref()
+            .map_or(0, ShellBridge::kwin_reports)
+    };
+    let current = || app.state.borrow().kwin.is_current(generation);
+    let loaded = kwin_script::load(&connection, &owner, reports, current).await;
+    if let Err(error) = loaded
+        && current()
+    {
+        // No script of ours runs there, so nothing from it is a report.
+        let mut state = app.state.borrow_mut();
+        if let Some(bridge) = state.bridge.as_ref() {
+            bridge.set_kwin(None);
+        }
+        state.kwin.failed(generation);
+        drop(state);
         eprintln!("typewhisper: KWin does not report the active window: {error}");
     }
 }
