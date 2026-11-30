@@ -120,7 +120,9 @@ Shell without one, they say to assign it a key. A desktop
 that does not send the release of a held hotkey, for example because the lock
 screen took the key, costs at most the next press within 3 seconds; changing
 the keys in the desktop's settings counts as releasing a held hotkey. Pausing
-the hotkeys from the status menu frees their keys until they are resumed.
+the hotkeys from the status menu frees their keys until they are resumed. When the desktop closes
+the hotkeys' session, as when its portal restarts after an update, the app binds
+them again by itself.
 
 X11 sessions, such as Cinnamon, MATE and XFCE, have neither the RemoteDesktop nor
 the GlobalShortcuts portal. There the app does without them, in every X11
