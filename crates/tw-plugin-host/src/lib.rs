@@ -13,20 +13,27 @@
 //! the reason, see [`Incompatible`], so that its page can say why it does not
 //! run. For the same plugin ID a compatible copy wins, then the highest
 //! version; on a tie a system copy wins.
+//!
+//! Each plugin runs in its own process group. When the host stops a plugin,
+//! it kills the whole group, so a wrapper script that starts the real engine
+//! without `exec`, and any helper the plugin started, end with it. A plugin
+//! that leaves its group with `setsid` or `setpgid` escapes this.
 
 use std::cmp::Ordering;
 use std::io::{self, BufReader, BufWriter};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde_json::{Value, json};
 use tw_plugin_protocol::{
     CAPABILITY_SETTINGS, Frame, Manifest, PROTOCOL_VERSION, PluginSettings, SETTINGS_UPDATE,
-    SpokenLanguages, TranscriptionOptions, read_frame, write_frame,
+    SpokenLanguages, TranscriptionOptions, is_valid_plugin_id, read_frame, write_frame,
 };
 
 /// Mount point of the `com.typewhisper.TypeWhisper.Plugin` extension point.
@@ -195,6 +202,16 @@ pub fn discover(dirs: &[(PathBuf, Origin)], host: Host<'_>) -> Vec<InstalledPlug
             if manifest.protocol_version < PROTOCOL_VERSION || !is_inside(&manifest.executable) {
                 continue;
             }
+            // The ID names the plugin's data folder, which the app creates and
+            // removes, so `../x` or `/home` would reach outside it.
+            if !is_valid_plugin_id(&manifest.id) {
+                eprintln!(
+                    "typewhisper: skipping the plugin in {}: its ID {:?} is no plain name",
+                    dir.display(),
+                    manifest.id
+                );
+                continue;
+            }
             let candidate = InstalledPlugin {
                 incompatible: host.incompatibility(&manifest),
                 manifest,
@@ -232,21 +249,64 @@ fn prefer(candidate: &InstalledPlugin, existing: &InstalledPlugin) -> bool {
     }
 }
 
-/// Compares dotted numeric versions; missing or non-numeric parts count as 0.
+/// Compares versions such as `1.10.0`, part by part as numbers; missing or
+/// non-numeric parts count as 0. As in Semantic Versioning, build metadata
+/// after `+` is ignored, and a pre-release such as `1.0.0-beta.2` comes
+/// before its release, its own parts compared as numbers when both are, and
+/// otherwise as text.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
+    let split = |v: &str| {
+        let v = v.split_once('+').map_or(v, |(v, _)| v);
+        match v.split_once('-') {
+            Some((core, pre)) => (core.to_owned(), Some(pre.to_owned())),
+            None => (v.to_owned(), None),
+        }
+    };
+    let ((a_core, a_pre), (b_core, b_pre)) = (split(a.trim()), split(b.trim()));
     let parse = |v: &str| {
         v.split('.')
             .map(|p| p.parse::<u64>().unwrap_or(0))
             .collect::<Vec<_>>()
     };
-    let (a, b) = (parse(a), parse(b));
-    for i in 0..a.len().max(b.len()) {
-        match a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)) {
+    let (a_parts, b_parts) = (parse(&a_core), parse(&b_core));
+    for i in 0..a_parts.len().max(b_parts.len()) {
+        match a_parts
+            .get(i)
+            .unwrap_or(&0)
+            .cmp(b_parts.get(i).unwrap_or(&0))
+        {
             Ordering::Equal => continue,
             other => return other,
         }
     }
-    Ordering::Equal
+    match (a_pre, b_pre) {
+        (None, None) => Ordering::Equal,
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(a), Some(b)) => compare_pre_releases(&a, &b),
+    }
+}
+
+/// Semantic Versioning's order of pre-releases: numbers below words, a
+/// shorter list below a longer one that starts the same.
+fn compare_pre_releases(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.split('.'), b.split('.'));
+    loop {
+        let order = match (a.next(), b.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) => match (x.parse::<u64>(), y.parse::<u64>()) {
+                (Ok(x), Ok(y)) => x.cmp(&y),
+                (Ok(_), Err(_)) => Ordering::Less,
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => x.cmp(y),
+            },
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -385,7 +445,9 @@ impl Limit {
 
 /// A running plugin. Calls block, so use it from a worker thread.
 pub struct PluginProcess {
-    child: Arc<Mutex<Child>>,
+    /// `None` once the plugin is reaped, so that the watchdog, which may be
+    /// waiting for the lock then, finds nothing to kill.
+    child: Arc<Mutex<Option<Child>>>,
     input: BufWriter<ChildStdin>,
     output: BufReader<ChildStdout>,
     next_id: u64,
@@ -426,15 +488,33 @@ impl PluginProcess {
             .create(data_dir)?;
         // A relative program path would be resolved after the change of directory.
         let executable = std::path::absolute(plugin.executable())?;
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command
             .current_dir(&plugin.dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .spawn()?;
+            // Its own group, so that stopping it reaches every process it
+            // started; see `kill_group`.
+            .process_group(0);
+        // In its own group, the plugin is in the background of a terminal
+        // the app runs in, and with `stty tostop` its first line to stderr
+        // would stop it with SIGTTOU until the watchdog kills it. Ignored,
+        // the signal stays ignored across exec, and the write goes through.
+        // SAFETY: signal() is async-signal-safe, and the closure allocates
+        // nothing.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::signal(libc::SIGTTOU, libc::SIG_IGN) == libc::SIG_ERR {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
         let input = BufWriter::new(child.stdin.take().expect("piped stdin"));
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let child = Arc::new(Mutex::new(child));
+        let child = Arc::new(Mutex::new(Some(child)));
         let watchdog = Watchdog::start(Arc::clone(&child))?;
         let mut process = Self {
             child,
@@ -633,17 +713,51 @@ impl Drop for PluginProcess {
             &mut self.input,
             &Frame::Json(json!({"jsonrpc": "2.0", "id": 0, "method": "shutdown"})),
         );
-        // Give the plugin a moment to exit on its own, then make sure it is gone.
-        let mut child = lock(&self.child);
+        // Give the plugin a moment to exit on its own, then make sure it and
+        // any helper it started are gone. The plugin is only reaped at the
+        // end, so its ID cannot be reused while the group is signalled. It
+        // is taken out first: the watchdog may fire during the wait and then
+        // wait for the lock, and must not signal the group once it is reaped.
+        let Some(mut child) = lock(&self.child).take() else {
+            return;
+        };
         for _ in 0..20 {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
+            if has_exited(&child) {
+                break;
             }
             std::thread::sleep(SHUTDOWN_GRACE / 20);
         }
-        let _ = child.kill();
+        kill_group(&mut child);
         let _ = child.wait();
     }
+}
+
+/// True when the plugin has exited, without reaping it.
+fn has_exited(child: &Child) -> bool {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    // An error means it was reaped already.
+    !matches!(
+        rustix::process::waitid(WaitId::Pid(Pid::from_child(child)), options),
+        Ok(None)
+    )
+}
+
+/// Kills the plugin's process group, which holds the plugin and every process
+/// it started that did not leave the group. Killing only the plugin would
+/// leave its pipes open in a child of a wrapper script, so a blocked read
+/// would not return.
+///
+/// Call it only before the plugin is reaped: until then its ID, which is the
+/// group's ID, cannot belong to anything else. Whoever reaps it takes it out of
+/// [`PluginProcess::child`] first.
+fn kill_group(child: &mut Child) {
+    let group = Pid::from_child(child);
+    // Signalling group 1 would signal every process the user owns.
+    if group != Pid::INIT {
+        let _ = rustix::process::kill_process_group(group, Signal::KILL);
+    }
+    // The plugin itself, should the group be gone.
+    let _ = child.kill();
 }
 
 /// One thread per plugin process that kills the plugin when a deadline passes.
@@ -668,7 +782,7 @@ struct WatchState {
 }
 
 impl Watchdog {
-    fn start(child: Arc<Mutex<Child>>) -> io::Result<Self> {
+    fn start(child: Arc<Mutex<Option<Child>>>) -> io::Result<Self> {
         let shared = Arc::new(Shared::default());
         let thread = std::thread::Builder::new()
             .name("plugin-watchdog".into())
@@ -707,7 +821,7 @@ impl Drop for Watchdog {
     }
 }
 
-fn watch(shared: &Shared, child: &Mutex<Child>) {
+fn watch(shared: &Shared, child: &Mutex<Option<Child>>) {
     let mut state = lock(&shared.state);
     while !state.stop {
         let Some(deadline) = state.deadline else {
@@ -729,8 +843,12 @@ fn watch(shared: &Shared, child: &Mutex<Child>) {
         state.deadline = None;
         state.fired = true;
         drop(state);
-        // The pipes close with the process, so the blocked read or write returns.
-        let _ = lock(child).kill();
+        // The pipes close once every process that holds them is gone, so the
+        // blocked read or write returns. A plugin that is reaped already is
+        // gone, and its ID may be another's.
+        if let Some(child) = lock(child).as_mut() {
+            kill_group(child);
+        }
         state = lock(&shared.state);
     }
 }
@@ -930,6 +1048,50 @@ mod tests {
     fn compares_versions_numerically() {
         assert_eq!(compare_versions("1.10.0", "1.9.9"), Ordering::Greater);
         assert_eq!(compare_versions("1.2", "1.2.0"), Ordering::Equal);
+        // Pre-releases come before their release, and in order.
+        assert_eq!(compare_versions("1.0.0-beta.2", "1.0.0"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0-beta.2", "0.9.0"), Ordering::Greater);
+        assert_eq!(
+            compare_versions("1.0.0-beta.10", "1.0.0-beta.2"),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-beta"),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_versions("1.0.0-alpha", "1.0.0-alpha.1"),
+            Ordering::Less
+        );
+        assert_eq!(compare_versions("1.0.0-1", "1.0.0-alpha"), Ordering::Less);
+        assert_eq!(compare_versions("1.0.0+build.5", "1.0.0"), Ordering::Equal);
+    }
+
+    #[test]
+    fn skips_plugin_ids_that_are_no_folder_names() {
+        let root = temp_root("ids");
+        for (folder, id) in [
+            ("a", "../../escape"),
+            ("b", "/home"),
+            ("c", ".."),
+            ("d", ""),
+        ] {
+            write_manifest(
+                &root,
+                folder,
+                json!({
+                    "id": id, "name": "Example", "version": "1.0.0", "protocolVersion": 1,
+                    "minHostVersion": "0.1.0", "executable": "bin/plugin",
+                    "categories": ["transcription"], "locality": "local",
+                    "architectures": ["x64", "arm64"]
+                }),
+            );
+        }
+        write_plugin(&root, "e", "1.0.0", "bin/plugin");
+        let found = discover(&[(root.clone(), Origin::Catalog)], HOST);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].manifest.id, "com.typewhisper.example");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Short limits for the fake plugins. `quick` still leaves them time to start
@@ -996,7 +1158,9 @@ mod tests {
 
     fn killed(process: &PluginProcess) -> bool {
         use std::os::unix::process::ExitStatusExt;
-        lock(&process.child).wait().unwrap().signal() == Some(9)
+        // Taken out, so that dropping the process does not signal its group.
+        let child = lock(&process.child).take();
+        child.unwrap().wait().unwrap().signal() == Some(9)
     }
 
     #[test]
@@ -1035,7 +1199,7 @@ mod tests {
 
         let transcribed = process.transcribe(&[0.0; 16_000], None).unwrap();
         assert_eq!(transcribed["text"], "hello");
-        assert!(lock(&process.child).try_wait().unwrap().is_none());
+        assert!(!has_exited(lock(&process.child).as_ref().unwrap()));
         drop(process);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -1128,6 +1292,76 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = std::fs::read_to_string(plugin.dir.join("pid")).unwrap();
         assert!(!Path::new("/proc").join(pid.trim()).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// True when the process is gone or only waits to be reaped.
+    fn ended(pid: &str) -> bool {
+        let stat = std::fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"));
+        // The state follows the command name in parentheses.
+        stat.map_or(true, |stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('Z'))
+        })
+    }
+
+    #[test]
+    fn stops_a_wrapper_whose_child_keeps_the_output() {
+        let root = temp_root("wrapper");
+        // Without `exec`, and with a command after it, the shell forks `sleep`,
+        // which keeps the output open after the shell is killed.
+        let plugin = fake_plugin(&root, "sleep 30 &\necho $! > helper\nwait\nexit 0", &[]);
+        let limits = Limits {
+            quick: Duration::from_millis(500),
+            ..FAST
+        };
+
+        let started = Instant::now();
+        let result = start_fake(&plugin, &root, limits);
+        assert!(matches!(result, Err(PluginError::TimedOut(m)) if m == "initialize"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let helper = std::fs::read_to_string(plugin.dir.join("helper")).unwrap();
+        assert!(ended(&helper));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ends_the_plugins_helpers_on_drop() {
+        let root = temp_root("helpers");
+        let plugin = fake_plugin(
+            &root,
+            // The helper does not hold the pipes, so only the group kill ends it.
+            "sleep 30 </dev/null >/dev/null &\necho $! > helper\n\
+             cat initialize.frame\nexec cat > /dev/null",
+            &[("initialize.frame", response(1, json!({})))],
+        );
+        let (process, _) = start_fake(&plugin, &root, FAST).unwrap();
+        let helper = std::fs::read_to_string(plugin.dir.join("helper")).unwrap();
+        assert!(!ended(&helper));
+        drop(process);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ended(&helper) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ended(&helper));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_plugin_ignores_sigttou() {
+        let root = temp_root("sigttou");
+        let plugin = fake_plugin(
+            &root,
+            "grep SigIgn /proc/$$/status > ignored\n\
+             cat initialize.frame\nexec cat > /dev/null",
+            &[("initialize.frame", response(1, json!({})))],
+        );
+        let (process, _) = start_fake(&plugin, &root, FAST).unwrap();
+        let line = std::fs::read_to_string(plugin.dir.join("ignored")).unwrap();
+        let mask =
+            u64::from_str_radix(line.trim().trim_start_matches("SigIgn:").trim(), 16).unwrap();
+        assert_ne!(mask & (1 << (libc::SIGTTOU - 1)), 0, "{line}");
+        drop(process);
         let _ = std::fs::remove_dir_all(root);
     }
 
