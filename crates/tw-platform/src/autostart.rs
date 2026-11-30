@@ -16,9 +16,17 @@
 //! file next to the new one, so a file written once would keep starting an
 //! old or a missing program. [`AutostartFile::follow`] points the app's own
 //! file at the running program when its program is gone, or when both are
-//! AppImages. `TryExec` names the program too, so that the desktop skips the
-//! entry quietly, rather than failing at login, while it points at a program
-//! that is gone.
+//! AppImages.
+//!
+//! The file has no `TryExec`. xdg-desktop-portal-kde writes the portal's
+//! file through `KDesktopFile`, which keeps the keys of a file that is there
+//! already, so a Flatpak turning Launch at Login on after a host app would
+//! inherit it; once that program was gone, the desktop would skip the
+//! Flatpak's entry at every login. A file whose program is gone reads as off
+//! instead, and the next start repairs it.
+//!
+//! The file is written in place of a link's target, so that an autostart
+//! folder kept by GNU Stow or a dotfiles repository keeps its link.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -84,9 +92,9 @@ impl AutostartFile {
     }
 
     /// The app starts at login: the file is [`enabled`](Self::enabled), and,
-    /// if it is the app's own, the program it starts is there.
+    /// if it is the app's own, the program it starts is there and can run.
     pub fn starts(&self) -> bool {
-        self.enabled() && self.target().is_none_or(|program| program.is_file())
+        self.enabled() && self.target().is_none_or(|program| runs(&program))
     }
 
     /// The program that the file starts, if the file is the app's own and
@@ -104,14 +112,25 @@ impl AutostartFile {
         if let Some(folder) = self.path.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        crate::files::write_private(&self.path, entry(program).as_bytes())
+        crate::files::write_private(&self.written_path(), entry(program).as_bytes())
+    }
+
+    /// The file to write: the target of a link, so that the link stays, or
+    /// the path itself when it is no link or its target is gone.
+    fn written_path(&self) -> PathBuf {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone())
+            }
+            _ => self.path.clone(),
+        }
     }
 
     /// Points the app's own file at `program`, the running program, when the
     /// program it starts is gone, or when both are AppImages: an update or a
     /// move gave the AppImage a new path. Another program that is still
     /// there, such as a distribution's package, keeps the file. Only the
-    /// `Exec` and `TryExec` lines change, so a file the desktop turned off
+    /// `Exec` line and the marker change, so a file the desktop turned off
     /// stays off. A file that is missing is not created, and one that is not
     /// the app's own stays as it is.
     pub fn follow(&self, program: &Path) -> io::Result<Follow> {
@@ -139,10 +158,11 @@ impl AutostartFile {
         } else {
             return Ok(Follow::Kept { target: old });
         };
-        // A file from an earlier version also gets the marker and TryExec.
+        // A file from an earlier version also gets the marker, and loses the
+        // TryExec that a development build wrote.
         let pointed = point_at(&text, &program_lines(target, &arguments));
         if pointed != text {
-            crate::files::write_private(&self.path, pointed.as_bytes())?;
+            crate::files::write_private(&self.written_path(), pointed.as_bytes())?;
         }
         Ok(outcome)
     }
@@ -192,14 +212,12 @@ fn entry(program: &str) -> String {
 }
 
 /// The lines of the entry that name the program, each with its line end:
-/// the marker, `TryExec` and `Exec`, which starts `program` with `arguments`,
-/// the rest of an unescaped `Exec` value.
+/// the marker and `Exec`, which starts `program` with `arguments`, the rest
+/// of an unescaped `Exec` value. No `TryExec`, see the module docs.
 fn program_lines(program: &str, arguments: &str) -> String {
     format!(
         "{MARKER}=true\n\
-         TryExec={}\n\
          Exec={}\n",
-        string_value(program),
         string_value(&(exec_quote(program) + arguments))
     )
 }
@@ -283,8 +301,8 @@ fn own_command(text: &str) -> Option<(PathBuf, String)> {
 }
 
 /// `text` with `lines` in place of the lines that name the program in its
-/// `[Desktop Entry]` group, the marker, `TryExec` and `Exec`, where `Exec`
-/// was. Every other line stays as it was.
+/// `[Desktop Entry]` group, the marker and `Exec`, where `Exec` was. A
+/// `TryExec` goes too. Every other line stays as it was.
 fn point_at(text: &str, lines: &str) -> String {
     let mut pointed = String::with_capacity(text.len() + 128);
     let mut in_entry = false;
@@ -589,10 +607,7 @@ mod tests {
         ] {
             let text = entry(program);
             assert_eq!(own_target(&text), Some(PathBuf::from(program)), "{text}");
-            assert_eq!(
-                desktop_entry_value(&text, "TryExec").as_deref(),
-                Some(program)
-            );
+            assert_eq!(desktop_entry_value(&text, "TryExec"), None);
             let exec = desktop_entry_value(&text, "Exec").unwrap();
             assert_eq!(exec_arguments(&exec).unwrap(), [program, BACKGROUND_OPTION]);
         }
@@ -798,6 +813,93 @@ mod tests {
             file.follow(not_utf8).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    /// xdg-desktop-portal-kde rewrites the file through `KDesktopFile`: it
+    /// sets `Type`, `Name`, `Exec` and `X-Flatpak` and keeps every other key.
+    fn kde_portal_rewrite(text: &str) -> String {
+        let mut merged = String::new();
+        for line in text.lines() {
+            let key = line.split_once('=').map(|(key, _)| key);
+            merged.push_str(match key {
+                Some("Name") => "Name=com.typewhisper.TypeWhisper",
+                Some("Exec") => {
+                    "Exec=flatpak run --command=typewhisper com.typewhisper.TypeWhisper --background"
+                }
+                _ => line,
+            });
+            merged.push('\n');
+        }
+        merged + "X-Flatpak=com.typewhisper.TypeWhisper\n"
+    }
+
+    #[test]
+    fn the_kde_portal_inherits_no_program_check() {
+        let scratch = Scratch::new("kde");
+        let appimage = scratch.program("TypeWhisper-0.2.0.AppImage", true);
+        scratch.file().enable(&appimage).unwrap();
+        let merged = kde_portal_rewrite(&scratch.read());
+        scratch.write(&merged);
+        std::fs::remove_file(&appimage).unwrap();
+        // Nothing in the Flatpak's entry names the AppImage that is gone, so
+        // the desktop still starts it.
+        assert!(!merged.contains("TryExec"));
+        assert!(!merged.contains("AppImage"));
+        assert_eq!(scratch.file().follow(&appimage).unwrap(), Follow::NotOurs);
+        assert!(scratch.file().starts());
+    }
+
+    #[test]
+    fn follow_drops_the_try_exec_of_a_development_build() {
+        let scratch = Scratch::new("tryexec");
+        let program = scratch.program("typewhisper", false);
+        let current = entry(program.to_str().unwrap());
+        let earlier = current.replace(
+            "Exec=",
+            &format!("TryExec={}\nExec=", program.to_str().unwrap()),
+        );
+        scratch.write(&earlier);
+        assert_eq!(scratch.file().follow(&program).unwrap(), Follow::Current);
+        assert_eq!(scratch.read(), current);
+    }
+
+    #[test]
+    fn writes_through_a_link_to_the_file() {
+        let scratch = Scratch::new("dotfiles");
+        let program = scratch.program("typewhisper", false);
+        let repository = scratch.0.join("dotfiles.desktop");
+        std::fs::write(&repository, released_entry(&program)).unwrap();
+        std::os::unix::fs::symlink(&repository, &scratch.file().path).unwrap();
+        assert_eq!(scratch.file().follow(&program).unwrap(), Follow::Current);
+        let link = std::fs::symlink_metadata(&scratch.file().path).unwrap();
+        assert!(link.file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&repository).unwrap(),
+            entry(program.to_str().unwrap())
+        );
+        scratch.file().enable(&program).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&scratch.file().path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        // A link whose target is gone is replaced by the file.
+        std::fs::remove_file(&repository).unwrap();
+        scratch.file().enable(&program).unwrap();
+        assert!(scratch.file().path.is_file());
+    }
+
+    #[test]
+    fn a_program_that_cannot_run_does_not_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("noexec");
+        let program = scratch.program("TypeWhisper-0.2.0.AppImage", true);
+        scratch.file().enable(&program).unwrap();
+        assert!(scratch.file().starts());
+        // Copied from a FAT drive, without its executable bit.
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!scratch.file().starts());
     }
 
     #[test]
