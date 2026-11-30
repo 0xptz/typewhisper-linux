@@ -50,6 +50,7 @@ fn main() -> gtk::glib::ExitCode {
         restart::collect_previous_children();
     }
     tw_platform::i18n::init();
+    app::follow_autostart();
     let application = adw::Application::builder().application_id(APP_ID).build();
     // GLib 2.80 and later answer --version with it.
     if application.find_property("version").is_some() {

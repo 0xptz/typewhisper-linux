@@ -5,14 +5,16 @@
 //! switch shows whether it is there. A Flatpak asks the Background portal,
 //! and the switch shows what the portal last confirmed, as the sandbox
 //! cannot see the file. Either way the app then starts at login without its
-//! window, see `reveal_without_status_menu`.
+//! window, see `reveal_without_status_menu`. Outside Flatpak, every start
+//! also points the file at the running program after an AppImage update or
+//! a move, see [`follow_autostart`].
 
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
 use serde_json::Value;
-use tw_platform::autostart::{self, AutostartFile, BACKGROUND_OPTION, BackgroundError};
+use tw_platform::autostart::{self, AutostartFile, BACKGROUND_OPTION, BackgroundError, Follow};
 use tw_platform::i18n::{self, n_, tr, tr_with};
 use tw_platform::settings;
 
@@ -179,13 +181,41 @@ fn restart(app: &App) {
     }
 }
 
+/// Outside Flatpak, keeps Launch at Login pointing at this program after an
+/// AppImage update or a move, see [`AutostartFile::follow`]. `main` calls it
+/// before the application runs, so it also runs in a second instance that
+/// only activates the first: the TypeWhisper the user started last wins.
+/// The outcome only goes to the log, since at login nobody would see a
+/// notice, and the user's choice stays as it was.
+pub(crate) fn follow_autostart() {
+    if autostart::sandboxed() {
+        return;
+    }
+    let program = match tw_platform::executable() {
+        Ok(program) => program,
+        Err(error) => {
+            eprintln!("typewhisper: Launch at Login could not be checked: {error}");
+            return;
+        }
+    };
+    match AutostartFile::new(APP_ID).and_then(|file| file.follow(&program)) {
+        Ok(Follow::Moved { from }) => eprintln!(
+            "typewhisper: Launch at Login now starts {} instead of {}",
+            program.display(),
+            from.display()
+        ),
+        Ok(_) => {}
+        Err(error) => eprintln!("typewhisper: Launch at Login could not be updated: {error}"),
+    }
+}
+
 fn show_launch_at_login(app: &App) {
     let enabled = if autostart::sandboxed() {
         app.settings
             .borrow()
             .bool(settings::LAUNCH_AT_LOGIN_USER_CHOICE, false)
     } else {
-        AutostartFile::new(APP_ID).is_ok_and(|file| file.enabled())
+        AutostartFile::new(APP_ID).is_ok_and(|file| file.starts())
     };
     app.ui.general.show_launch_at_login(enabled);
 }
