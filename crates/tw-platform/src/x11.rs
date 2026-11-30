@@ -10,12 +10,13 @@
 //! - [`snapshot`] reads every type the clipboard holds, to restore it after a
 //!   paste, as the portal and data-control paths do.
 //! - [`press_paste`] presses Ctrl+V or Ctrl+Shift+V through XTEST.
-//! - [`Grabs`] grabs the hotkeys' keys and reports their presses and releases.
+//! - [`Grabs`] grabs the hotkeys' keys, follows changes of the keymap and
+//!   reports their presses and releases.
 //!
 //! The calls block; [`unblock`] runs them off the main thread.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -167,6 +168,17 @@ impl Keymap {
                     .and_then(|index| u8::try_from(usize::from(self.first) + index).ok())
             })
             .or_else(|| us_letter_keycode(keysym))
+    }
+
+    /// Every keysym of `keycode`, in all groups and levels.
+    fn keysyms_of(&self, keycode: u8) -> &[u32] {
+        let Some(index) = usize::from(keycode).checked_sub(usize::from(self.first)) else {
+            return &[];
+        };
+        self.keysyms
+            .chunks(self.per_keycode)
+            .nth(index)
+            .unwrap_or(&[])
     }
 }
 
@@ -718,13 +730,34 @@ pub fn snapshot(limit: u64, timeout: Duration) -> Option<Snapshot> {
 
 // Hotkeys
 
+/// A modifier a trigger asks for. Which real modifier bit it is depends on
+/// the keymap; see [`Modifiers`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Logical {
+    Ctrl,
+    Alt,
+    Shift,
+    Super,
+}
+
+impl Logical {
+    fn shown(self) -> &'static str {
+        match self {
+            Self::Ctrl => "Ctrl",
+            Self::Alt => "Alt",
+            Self::Shift => "Shift",
+            Self::Super => "Meta",
+        }
+    }
+}
+
 /// The modifiers a binding can ask for, by their XDG shortcut names.
-fn modifier(name: &str) -> Option<ModMask> {
+fn modifier(name: &str) -> Option<Logical> {
     match name.to_ascii_uppercase().as_str() {
-        "CTRL" | "CONTROL" => Some(ModMask::CONTROL),
-        "ALT" => Some(ModMask::M1),
-        "SHIFT" => Some(ModMask::SHIFT),
-        "LOGO" | "SUPER" | "META" => Some(ModMask::M4),
+        "CTRL" | "CONTROL" => Some(Logical::Ctrl),
+        "ALT" => Some(Logical::Alt),
+        "SHIFT" => Some(Logical::Shift),
+        "LOGO" | "SUPER" | "META" => Some(Logical::Super),
         _ => None,
     }
 }
@@ -760,20 +793,15 @@ fn keysym(name: &str) -> Option<u32> {
 
 /// A trigger in the XDG shortcuts format, such as `CTRL+ALT+d`: its
 /// modifiers, its key's keysym and how the app shows it, `Ctrl+Alt+D`.
-fn parse_trigger(trigger: &str) -> Option<(ModMask, u32, String)> {
+fn parse_trigger(trigger: &str) -> Option<(Vec<Logical>, u32, String)> {
     let mut parts: Vec<&str> = trigger.split('+').collect();
     let key = parts.pop()?;
-    let mut modifiers = ModMask::from(0u16);
+    let mut modifiers = Vec::new();
     let mut shown = Vec::new();
     for part in parts {
-        let mask = modifier(part)?;
-        modifiers |= mask;
-        shown.push(match mask {
-            ModMask::CONTROL => "Ctrl",
-            ModMask::M1 => "Alt",
-            ModMask::SHIFT => "Shift",
-            _ => "Meta",
-        });
+        let logical = modifier(part)?;
+        modifiers.push(logical);
+        shown.push(logical.shown());
     }
     let sym = keysym(key)?;
     let key_shown = match key {
@@ -785,34 +813,346 @@ fn parse_trigger(trigger: &str) -> Option<(ModMask, u32, String)> {
     Some((modifiers, sym, shown.join("+")))
 }
 
-/// Caps Lock and Num Lock, which a grab ignores.
-fn lock_variants() -> [ModMask; 4] {
-    let none = ModMask::from(0u16);
-    [
-        none,
-        ModMask::LOCK,
-        ModMask::M2,
-        ModMask::LOCK | ModMask::M2,
-    ]
+const XK_NUM_LOCK: u32 = 0xff7f;
+const XK_SCROLL_LOCK: u32 = 0xff14;
+const XK_ALT_L: u32 = 0xffe9;
+const XK_ALT_R: u32 = 0xffea;
+const XK_META_L: u32 = 0xffe7;
+const XK_META_R: u32 = 0xffe8;
+const XK_SUPER_L: u32 = 0xffeb;
+const XK_SUPER_R: u32 = 0xffec;
+
+/// Which real modifier bit the lock keys, Alt and Super set, from the
+/// modifier map. X gives Mod1 to Mod5 no fixed meaning; most layouts put Alt
+/// on Mod1, Num Lock on Mod2 and Super on Mod4, and those are the fallbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Modifiers {
+    num_lock: u16,
+    scroll_lock: u16,
+    alt: u16,
+    super_: u16,
+    /// Mod2 when no key sets it any more, as after `xmodmap` moved Num Lock
+    /// elsewhere: the server keeps a lock taken before the change, which
+    /// would otherwise stop every hotkey until Num Lock is pressed again.
+    stale: u16,
 }
 
-/// A grabbed key: its keycode, modifiers and the shortcut it belongs to.
-struct Grab {
+impl Modifiers {
+    /// `modmap` is what GetModifierMapping returns: eight rows (Shift, Lock,
+    /// Control, Mod1 to Mod5) of keycodes, 0 for none.
+    fn find(keymap: &Keymap, modmap: &[u8]) -> Self {
+        let per_modifier = modmap.len() / 8;
+        // Only Mod1 to Mod5: Shift, Lock and Control mean themselves.
+        let bit_of = |keysyms: &[u32]| -> u16 {
+            if per_modifier == 0 {
+                return 0;
+            }
+            (3..8)
+                .find(|&row| {
+                    modmap[row * per_modifier..(row + 1) * per_modifier]
+                        .iter()
+                        .filter(|&&keycode| keycode != 0)
+                        .any(|&keycode| {
+                            keymap
+                                .keysyms_of(keycode)
+                                .iter()
+                                .any(|sym| keysyms.contains(sym))
+                        })
+                })
+                .map_or(0, |row| 1 << row)
+        };
+        let or = |bit: u16, fallback: u16| if bit == 0 { fallback } else { bit };
+        let m1 = u16::from(ModMask::M1);
+        let m2 = u16::from(ModMask::M2);
+        let alt = or(
+            or(
+                bit_of(&[XK_ALT_L, XK_ALT_R]),
+                bit_of(&[XK_META_L, XK_META_R]),
+            ),
+            m1,
+        );
+        let super_ = or(bit_of(&[XK_SUPER_L, XK_SUPER_R]), u16::from(ModMask::M4));
+        // Without a Num Lock key in the map, Mod2 is still ignored as before,
+        // unless Alt or Super sits there.
+        let m2_free = alt != m2 && super_ != m2;
+        let num_lock = or(bit_of(&[XK_NUM_LOCK]), if m2_free { m2 } else { 0 });
+        let row_empty = |row: usize| {
+            modmap
+                .get(row * per_modifier..(row + 1) * per_modifier)
+                .is_none_or(|keycodes| keycodes.iter().all(|&keycode| keycode == 0))
+        };
+        Self {
+            num_lock,
+            scroll_lock: bit_of(&[XK_SCROLL_LOCK]),
+            alt,
+            super_,
+            stale: if m2_free && num_lock != m2 && row_empty(4) {
+                m2
+            } else {
+                0
+            },
+        }
+    }
+
+    /// The real modifier bit of a logical one.
+    fn real(&self, logical: Logical) -> u16 {
+        match logical {
+            Logical::Ctrl => u16::from(ModMask::CONTROL),
+            Logical::Shift => u16::from(ModMask::SHIFT),
+            Logical::Alt => self.alt,
+            Logical::Super => self.super_,
+        }
+    }
+
+    /// Caps Lock, Num Lock and Scroll Lock (and a stale Mod2): the bits a
+    /// grab ignores, so that a hotkey works with them on.
+    fn locks(&self) -> u16 {
+        u16::from(ModMask::LOCK) | self.num_lock | self.scroll_lock | self.stale
+    }
+}
+
+/// Every combination of the bits in `ignored`, each once: 2 to the number of bits.
+fn lock_variants(ignored: u16) -> Vec<u16> {
+    let mut variants = Vec::new();
+    let mut subset = ignored;
+    loop {
+        variants.push(subset);
+        if subset == 0 {
+            return variants;
+        }
+        subset = (subset - 1) & ignored;
+    }
+}
+
+/// What a shortcut grabs under one keymap: a keycode, the real modifiers and
+/// the lock bits ignored on top of them. Equal targets need no regrab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Target {
     keycode: u8,
-    modifiers: ModMask,
+    modifiers: u16,
+    ignored: u16,
+    shown: String,
+}
+
+impl Target {
+    /// Every keycode and modifier combination the target grabs.
+    fn combos(&self) -> Vec<(u8, u16)> {
+        lock_variants(self.ignored)
+            .into_iter()
+            .map(|lock| (self.keycode, self.modifiers | lock))
+            .collect()
+    }
+
+    /// Whether a key event with the modifier `state` is this target's key.
+    fn matches(&self, keycode: u8, state: u16) -> bool {
+        // The XKB group sits above the eight modifier bits.
+        self.keycode == keycode && state & 0xff & !self.ignored == self.modifiers
+    }
+}
+
+/// Why a trigger gets no key under a keymap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unbound {
+    /// The trigger cannot be read, or no key types its keysym.
+    NoKey,
+    /// The modifier, Alt or Super, sits on the same bit as a lock key, so a
+    /// grab could never tell them apart.
+    OnLock(Logical),
+}
+
+/// What `trigger` grabs under `keymap` and `mods`.
+fn resolve(keymap: &Keymap, mods: &Modifiers, trigger: &str) -> Result<Target, Unbound> {
+    let (logical, sym, shown) = parse_trigger(trigger).ok_or(Unbound::NoKey)?;
+    let keycode = keymap.keycode(sym).ok_or(Unbound::NoKey)?;
+    let mut modifiers = 0;
+    for logical in logical {
+        let bit = mods.real(logical);
+        if bit & mods.locks() != 0 {
+            return Err(Unbound::OnLock(logical));
+        }
+        modifiers |= bit;
+    }
+    Ok(Target {
+        keycode,
+        modifiers,
+        ignored: mods.locks() & !modifiers,
+        shown,
+    })
+}
+
+/// Logs why `trigger` of shortcut `id` gets no key.
+fn log_unbound(id: &str, trigger: &str, problem: Unbound) {
+    match problem {
+        Unbound::NoKey => {
+            eprintln!(
+                "typewhisper: no key for {trigger} in this keyboard layout, {id} gets no key"
+            );
+        }
+        Unbound::OnLock(logical) => eprintln!(
+            "typewhisper: {} shares its modifier with a lock key in this keyboard layout, \
+             {id} gets no key",
+            logical.shown()
+        ),
+    }
+}
+
+/// The keymap and the modifiers it puts the lock keys, Alt and Super on.
+fn read_keyboard(connection: &RustConnection) -> Result<(Keymap, Modifiers), String> {
+    let keymap = Keymap::read(connection)?;
+    let modmap = connection
+        .get_modifier_mapping()
+        .map_err(failed)?
+        .reply()
+        .map_err(failed)?;
+    let mods = Modifiers::find(&keymap, &modmap.keycodes);
+    Ok((keymap, mods))
+}
+
+/// Turns on detectable auto-repeat and asks for the keymap's changes.
+/// Without the first, a held key repeats as releases and presses, which
+/// would end push-to-talk at once. A client that uses XKB gets no core
+/// MappingNotify for `setxkbmap` and only gets one for other changes when it
+/// asks for XkbMapNotify, so it asks for both XKB events. Without XKB, the
+/// core MappingNotify comes anyway.
+fn watch_keyboard(connection: &RustConnection) -> Result<(), String> {
+    if connection
+        .extension_information(xkb::X11_EXTENSION_NAME)
+        .map_err(failed)?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let supported = connection
+        .xkb_use_extension(1, 0)
+        .map_err(failed)?
+        .reply()
+        .map_err(failed)?
+        .supported;
+    if !supported {
+        return Ok(());
+    }
+    connection
+        .xkb_per_client_flags(
+            xkb::ID::USE_CORE_KBD.into(),
+            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+            xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
+            xkb::BoolCtrl::from(0u32),
+            xkb::BoolCtrl::from(0u32),
+            xkb::BoolCtrl::from(0u32),
+        )
+        .map_err(failed)?
+        .reply()
+        .map_err(failed)?;
+    let parts = xkb::MapPart::KEY_TYPES | xkb::MapPart::KEY_SYMS | xkb::MapPart::MODIFIER_MAP;
+    // MapNotify goes in `select_all`: x11rb builds the request's affectWhich
+    // from the aux (which has no MapNotify field) and `clear | select_all`,
+    // and the server ignores `affect_map` without that bit.
+    let selected = connection
+        .xkb_select_events(
+            xkb::ID::USE_CORE_KBD.into(),
+            xkb::EventType::from(0u16),
+            xkb::EventType::NEW_KEYBOARD_NOTIFY | xkb::EventType::MAP_NOTIFY,
+            parts,
+            parts,
+            &xkb::SelectEventsAux::new(),
+        )
+        .map_err(failed)
+        .and_then(|cookie| cookie.check().map_err(failed));
+    if let Err(error) = selected {
+        eprintln!("typewhisper: the hotkeys do not follow keyboard layout changes: {error}");
+    }
+    Ok(())
+}
+
+/// Grabs every one of `combos`, or none: when one fails because another app
+/// holds it, the ones taken are given back.
+fn grab_all(connection: &RustConnection, root: Window, combos: &[(u8, u16)]) -> bool {
+    let mut taken = Vec::new();
+    for &(keycode, modifiers) in combos {
+        let ok = connection
+            .grab_key(
+                false,
+                root,
+                ModMask::from(modifiers),
+                keycode,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .is_ok_and(|cookie| cookie.check().is_ok());
+        if !ok {
+            ungrab_all(connection, root, &taken);
+            return false;
+        }
+        taken.push((keycode, modifiers));
+    }
+    true
+}
+
+fn ungrab_all(connection: &RustConnection, root: Window, combos: &[(u8, u16)]) {
+    for &(keycode, modifiers) in combos {
+        let _ = connection.ungrab_key(keycode, root, ModMask::from(modifiers));
+    }
+}
+
+/// A shortcut of a session and what it has grabbed now.
+struct Held {
     id: String,
+    trigger: Option<&'static str>,
+    target: Option<Target>,
+}
+
+/// The grabs of a session, which the listening thread changes when the
+/// keymap changes.
+struct State {
+    closed: bool,
+    shortcuts: Vec<Held>,
+}
+
+impl State {
+    fn bindings(&self) -> Vec<Binding> {
+        self.shortcuts
+            .iter()
+            .map(|held| Binding {
+                id: held.id.clone(),
+                trigger_description: held
+                    .target
+                    .as_ref()
+                    .map(|target| target.shown.clone())
+                    .unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    /// Puts the session's keys without modifiers, such as Esc, in
+    /// [`BARE_KEYS`], in place of the ones there. Callers hold the state's
+    /// lock, which comes before that of `BARE_KEYS`.
+    fn publish_bare(&self, session: u64, signals: &async_channel::Sender<Signal>) {
+        let mut bare = lock(&BARE_KEYS);
+        bare.retain(|key| key.session != session);
+        if self.closed {
+            return;
+        }
+        bare.extend(self.shortcuts.iter().filter_map(|held| {
+            let target = held.target.as_ref().filter(|t| t.modifiers == 0)?;
+            Some(BareKey {
+                session,
+                keycode: target.keycode,
+                id: held.id.clone(),
+                signals: signals.clone(),
+            })
+        }));
+    }
 }
 
 /// The hotkeys' keys, grabbed on the root window. They stay taken until
-/// [`Grabs::close`] or until the value is dropped.
+/// [`Grabs::close`] or until the value is dropped, and move with changes of
+/// the keymap.
 pub struct Grabs {
     session: u64,
     connection: Arc<RustConnection>,
     root: Window,
     window: Window,
-    grabs: Vec<(u8, ModMask)>,
-    bindings: Vec<Binding>,
-    closed: AtomicBool,
+    state: Arc<Mutex<State>>,
 }
 
 impl Grabs {
@@ -824,137 +1164,83 @@ impl Grabs {
     ) -> Result<(Self, Vec<Binding>, async_channel::Receiver<Signal>), String> {
         let (connection, root) = connect()?;
         let window = hidden_window(&connection, root)?;
-        // Without this, a held key repeats as releases and presses, which
-        // would end push-to-talk at once.
-        if connection
-            .extension_information(xkb::X11_EXTENSION_NAME)
-            .map_err(failed)?
-            .is_some()
-        {
-            connection
-                .xkb_use_extension(1, 0)
-                .map_err(failed)?
-                .reply()
-                .map_err(failed)?;
-            connection
-                .xkb_per_client_flags(
-                    xkb::ID::USE_CORE_KBD.into(),
-                    xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
-                    xkb::PerClientFlag::DETECTABLE_AUTO_REPEAT,
-                    xkb::BoolCtrl::from(0u32),
-                    xkb::BoolCtrl::from(0u32),
-                    xkb::BoolCtrl::from(0u32),
-                )
-                .map_err(failed)?
-                .reply()
-                .map_err(failed)?;
-        }
-        let keymap = Keymap::read(&connection)?;
-        let mut grabs = Vec::new();
-        let mut taken = Vec::new();
-        let mut bindings = Vec::new();
-        for shortcut in shortcuts {
-            let parsed = shortcut
-                .trigger
-                .and_then(parse_trigger)
-                .and_then(|(modifiers, sym, shown)| Some((modifiers, keymap.keycode(sym)?, shown)));
-            let mut description = String::new();
-            if parsed.is_none()
-                && let Some(trigger) = shortcut.trigger
-            {
-                eprintln!(
-                    "typewhisper: no key for {trigger} in this keyboard layout, {} gets no key",
-                    shortcut.id
-                );
-            }
-            if let Some((modifiers, keycode, shown)) = parsed {
-                let mut grabbed = Vec::new();
-                let all = lock_variants().into_iter().all(|lock| {
-                    let ok = connection
-                        .grab_key(
-                            false,
-                            root,
-                            modifiers | lock,
-                            keycode,
-                            GrabMode::ASYNC,
-                            GrabMode::ASYNC,
-                        )
-                        .map(|cookie| cookie.check().is_ok())
-                        .unwrap_or(false);
-                    if ok {
-                        grabbed.push((keycode, modifiers | lock));
+        watch_keyboard(&connection)?;
+        let (keymap, mods) = read_keyboard(&connection)?;
+        let held = shortcuts
+            .iter()
+            .map(|shortcut| {
+                let target = shortcut.trigger.and_then(|trigger| {
+                    let target = resolve(&keymap, &mods, trigger)
+                        .inspect_err(|&problem| log_unbound(&shortcut.id, trigger, problem))
+                        .ok()?;
+                    if grab_all(&connection, root, &target.combos()) {
+                        Some(target)
+                    } else {
+                        eprintln!(
+                            "typewhisper: {} is taken by another app, {} gets no key",
+                            target.shown, shortcut.id
+                        );
+                        None
                     }
-                    ok
                 });
-                if all {
-                    description = shown;
-                    taken.extend(grabbed);
-                    grabs.push(Grab {
-                        keycode,
-                        modifiers,
-                        id: shortcut.id.clone(),
-                    });
-                } else {
-                    // Another app holds the key: give back what was taken.
-                    for (keycode, modifiers) in grabbed {
-                        let _ = connection.ungrab_key(keycode, root, modifiers);
-                    }
-                    eprintln!(
-                        "typewhisper: {} is taken by another app, {} gets no key",
-                        shown, shortcut.id
-                    );
+                Held {
+                    id: shortcut.id.clone(),
+                    trigger: shortcut.trigger,
+                    target,
                 }
-            }
-            bindings.push(Binding {
-                id: shortcut.id.clone(),
-                trigger_description: description,
-            });
-        }
+            })
+            .collect();
         connection.flush().map_err(failed)?;
         let connection = Arc::new(connection);
         let (sender, receiver) = async_channel::unbounded();
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
-        lock(&BARE_KEYS).extend(
-            grabs
-                .iter()
-                .filter(|grab| u16::from(grab.modifiers) == 0)
-                .map(|grab| BareKey {
-                    session,
-                    keycode: grab.keycode,
-                    id: grab.id.clone(),
-                    signals: sender.clone(),
-                }),
-        );
-        let listening = Arc::clone(&connection);
+        let state = State {
+            closed: false,
+            shortcuts: held,
+        };
+        state.publish_bare(session, &sender);
+        let bindings = state.bindings();
+        let state = Arc::new(Mutex::new(state));
+        let listener = Listener {
+            connection: Arc::clone(&connection),
+            root,
+            session,
+            window,
+            state: Arc::clone(&state),
+            signals: sender,
+        };
         std::thread::Builder::new()
             .name("x11-hotkeys".into())
-            .spawn(move || listen(&listening, session, window, &grabs, &sender))
+            .spawn(move || listener.listen())
             .map_err(failed)?;
         let this = Self {
             session,
             connection,
             root,
             window,
-            grabs: taken,
-            bindings: bindings.clone(),
-            closed: AtomicBool::new(false),
+            state,
         };
         Ok((this, bindings, receiver))
     }
 
-    /// The keys as they were grabbed.
+    /// The keys as they are grabbed now; they follow changes of the keyboard
+    /// layout.
     pub fn bindings(&self) -> Vec<Binding> {
-        self.bindings.clone()
+        lock(&self.state).bindings()
     }
 
     /// Gives the keys back and ends the listening thread.
     pub fn close(&self) {
-        if self.closed.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        lock(&BARE_KEYS).retain(|key| key.session != self.session);
-        for &(keycode, modifiers) in &self.grabs {
-            let _ = self.connection.ungrab_key(keycode, self.root, modifiers);
+        {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return;
+            }
+            state.closed = true;
+            for target in state.shortcuts.iter().filter_map(|h| h.target.as_ref()) {
+                ungrab_all(&self.connection, self.root, &target.combos());
+            }
+            lock(&BARE_KEYS).retain(|key| key.session != self.session);
         }
         let wake = ClientMessageEvent::new(32, self.window, AtomEnum::NOTICE, [0u32; 5]);
         let _ = self
@@ -997,61 +1283,195 @@ fn hand_on(session: u64, keycode: u8, event: ShortcutEvent) {
     }
 }
 
-/// Reports the grabbed keys going down and up, until [`Grabs::close`].
-fn listen(
-    connection: &RustConnection,
+/// The thread of a session that hears its keys and the keymap's changes.
+struct Listener {
+    connection: Arc<RustConnection>,
+    root: Window,
     session: u64,
     window: Window,
-    grabs: &[Grab],
-    signals: &async_channel::Sender<Signal>,
-) {
-    let mut repeats = RepeatFilter::default();
-    let mut held: Vec<(u8, String)> = Vec::new();
-    let ignored = u16::from(ModMask::LOCK | ModMask::M2);
-    while let Ok(event) = connection.wait_for_event() {
-        let signal = match event {
-            Event::KeyPress(press) => {
-                let state = u16::from(press.state) & !ignored & 0xff;
-                let grab = grabs
-                    .iter()
-                    .find(|g| g.keycode == press.detail && u16::from(g.modifiers) == state);
-                if grab.is_none() {
-                    hand_on(session, press.detail, ShortcutEvent::Pressed);
-                }
-                grab.and_then(|grab| {
-                    if !held.iter().any(|(k, _)| *k == grab.keycode) {
-                        held.push((grab.keycode, grab.id.clone()));
+    state: Arc<Mutex<State>>,
+    signals: async_channel::Sender<Signal>,
+}
+
+impl Listener {
+    /// Reports the grabbed keys going down and up and regrabs them when the
+    /// keymap changes, until [`Grabs::close`].
+    fn listen(self) {
+        let connection = &*self.connection;
+        let mut repeats = RepeatFilter::default();
+        let mut held: Vec<(u8, String)> = Vec::new();
+        // A keymap change comes as a burst of events: the ones queued are
+        // handled first, then the grabs follow once.
+        let mut dirty = false;
+        loop {
+            let event = if dirty {
+                match connection.poll_for_event() {
+                    Ok(Some(event)) => event,
+                    Ok(None) => {
+                        dirty = false;
+                        if self.refresh().is_err() {
+                            break;
+                        }
+                        continue;
                     }
-                    repeats
-                        .filter(&grab.id, true)
-                        .map(|event| Signal::Key(grab.id.clone(), event))
-                })
-            }
-            // A release counts whatever modifiers went up first.
-            Event::KeyRelease(release) => {
-                let index = held
-                    .iter()
-                    .position(|(keycode, _)| *keycode == release.detail);
-                if index.is_none() {
-                    hand_on(session, release.detail, ShortcutEvent::Released);
+                    Err(_) => break,
                 }
-                index.map(|index| held.remove(index).1).and_then(|id| {
-                    repeats
-                        .filter(&id, false)
-                        .map(|event| Signal::Key(id, event))
-                })
+            } else {
+                match connection.wait_for_event() {
+                    Ok(event) => event,
+                    Err(_) => break,
+                }
+            };
+            let signal = match event {
+                Event::MappingNotify(notify) if notify.request != xproto::Mapping::POINTER => {
+                    dirty = true;
+                    None
+                }
+                Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
+                    dirty = true;
+                    None
+                }
+                Event::KeyPress(press) => {
+                    let state = u16::from(press.state);
+                    let id = lock(&self.state)
+                        .shortcuts
+                        .iter()
+                        .find(|h| {
+                            h.target
+                                .as_ref()
+                                .is_some_and(|t| t.matches(press.detail, state))
+                        })
+                        .map(|h| h.id.clone());
+                    if id.is_none() {
+                        hand_on(self.session, press.detail, ShortcutEvent::Pressed);
+                    }
+                    id.and_then(|id| {
+                        if !held.iter().any(|(k, _)| *k == press.detail) {
+                            held.push((press.detail, id.clone()));
+                        }
+                        repeats
+                            .filter(&id, true)
+                            .map(|event| Signal::Key(id, event))
+                    })
+                }
+                // A release counts whatever modifiers went up first, and the
+                // key it was pressed on, also after a regrab.
+                Event::KeyRelease(release) => {
+                    let index = held
+                        .iter()
+                        .position(|(keycode, _)| *keycode == release.detail);
+                    if index.is_none() {
+                        hand_on(self.session, release.detail, ShortcutEvent::Released);
+                    }
+                    index.map(|index| held.remove(index).1).and_then(|id| {
+                        repeats
+                            .filter(&id, false)
+                            .map(|event| Signal::Key(id, event))
+                    })
+                }
+                Event::ClientMessage(message) if message.window == self.window => break,
+                _ => None,
+            };
+            if let Some(signal) = signal
+                && self.signals.send_blocking(signal).is_err()
+            {
+                break;
             }
-            Event::ClientMessage(message) if message.window == window => break,
-            _ => None,
+        }
+        let _ = connection.destroy_window(self.window);
+        let _ = connection.flush();
+    }
+
+    /// Grabs the keys the shortcuts have under the keymap now, and tells the
+    /// app when one moved. Errs when the app no longer listens.
+    fn refresh(&self) -> Result<(), ()> {
+        let connection = &*self.connection;
+        let (keymap, mods) = match read_keyboard(connection) {
+            Ok(keyboard) => keyboard,
+            Err(error) => {
+                eprintln!("typewhisper: cannot read the changed keyboard layout: {error}");
+                return Ok(());
+            }
         };
-        if let Some(signal) = signal
-            && signals.send_blocking(signal).is_err()
-        {
-            break;
+        let changed = {
+            let mut state = lock(&self.state);
+            if state.closed {
+                return Ok(());
+            }
+            let before = state.bindings();
+            let mut regrabbed = false;
+            for held in &mut state.shortcuts {
+                let Some(trigger) = held.trigger else {
+                    continue;
+                };
+                let resolved = resolve(&keymap, &mods, trigger);
+                let new = resolved.as_ref().ok().cloned();
+                if new == held.target {
+                    continue;
+                }
+                regrabbed = true;
+                let old_combos = held.target.as_ref().map(Target::combos).unwrap_or_default();
+                let new_combos = new.as_ref().map(Target::combos).unwrap_or_default();
+                // The new keys first: grabbing a combination again only
+                // replaces it, and no other app can take the key in between.
+                let fresh: Vec<_> = new_combos
+                    .iter()
+                    .filter(|combo| !old_combos.contains(combo))
+                    .copied()
+                    .collect();
+                let old_keycode = held.target.as_ref().map(|t| t.keycode);
+                if let Some(target) = &new
+                    && !grab_all(connection, self.root, &fresh)
+                {
+                    // The old keycode types something else now: let it go too.
+                    ungrab_all(connection, self.root, &old_combos);
+                    held.target = None;
+                    eprintln!(
+                        "typewhisper: the keyboard changed, {} is taken by another app, {} gets no key",
+                        target.shown, held.id
+                    );
+                    continue;
+                }
+                let stale: Vec<_> = old_combos
+                    .iter()
+                    .filter(|combo| !new_combos.contains(combo))
+                    .copied()
+                    .collect();
+                ungrab_all(connection, self.root, &stale);
+                let keycode =
+                    |k: Option<u8>| k.map_or_else(|| "none".to_owned(), |k| k.to_string());
+                match (&new, resolved) {
+                    (Some(target), _) if old_keycode == Some(target.keycode) => eprintln!(
+                        "typewhisper: the lock keys moved, {} stays on {}",
+                        held.id, target.shown
+                    ),
+                    (Some(target), _) => eprintln!(
+                        "typewhisper: the keyboard changed, {} is now on {} (keycode {} → {})",
+                        held.id,
+                        target.shown,
+                        keycode(old_keycode),
+                        target.keycode
+                    ),
+                    (None, Err(problem)) => log_unbound(&held.id, trigger, problem),
+                    (None, Ok(_)) => {}
+                }
+                held.target = new;
+            }
+            if regrabbed {
+                state.publish_bare(self.session, &self.signals);
+                let _ = connection.flush();
+            }
+            let after = state.bindings();
+            (after != before).then_some(after)
+        };
+        match changed {
+            Some(bindings) => self
+                .signals
+                .send_blocking(Signal::Changed(bindings))
+                .map_err(drop),
+            None => Ok(()),
         }
     }
-    let _ = connection.destroy_window(window);
-    let _ = connection.flush();
 }
 
 #[cfg(test)]
@@ -1061,16 +1481,168 @@ mod tests {
     #[test]
     fn parses_xdg_triggers() {
         let (modifiers, sym, shown) = parse_trigger("CTRL+ALT+d").unwrap();
-        assert_eq!(modifiers, ModMask::CONTROL | ModMask::M1);
+        assert_eq!(modifiers, [Logical::Ctrl, Logical::Alt]);
         assert_eq!(sym, u32::from(b'd'));
         assert_eq!(shown, "Ctrl+Alt+D");
         let (modifiers, sym, shown) = parse_trigger("Escape").unwrap();
-        assert_eq!(u16::from(modifiers), 0);
+        assert!(modifiers.is_empty());
         assert_eq!(sym, 0xff1b);
         assert_eq!(shown, "Esc");
         assert_eq!(parse_trigger("SHIFT+F9").unwrap().1, 0xffc6);
+        assert_eq!(parse_trigger("LOGO+d").unwrap().2, "Meta+D");
         assert!(parse_trigger("HYPER+d").is_none());
         assert!(parse_trigger("CTRL+Nonsense").is_none());
+    }
+
+    /// A keymap of keycodes 8 to 15 with two columns each: Alt_L, Num_Lock,
+    /// Super_L, Scroll_Lock, `d`, `e`, Meta_L and nothing.
+    fn keymap_with_modifier_keys() -> Keymap {
+        Keymap {
+            first: 8,
+            per_keycode: 2,
+            keysyms: vec![
+                XK_ALT_L,
+                XK_META_L,
+                XK_NUM_LOCK,
+                0,
+                XK_SUPER_L,
+                0,
+                XK_SCROLL_LOCK,
+                0,
+                0x64,
+                0x44,
+                0x65,
+                0x45,
+                XK_META_L,
+                0,
+                0,
+                0,
+            ],
+        }
+    }
+
+    /// A modifier map with two keycodes per modifier and `rows` filled in.
+    fn modmap(rows: &[(usize, u8)]) -> Vec<u8> {
+        let mut map = vec![0; 16];
+        for &(row, keycode) in rows {
+            let slot = if map[row * 2] == 0 {
+                row * 2
+            } else {
+                row * 2 + 1
+            };
+            map[slot] = keycode;
+        }
+        map
+    }
+
+    const M: [u16; 6] = [0, 1 << 3, 1 << 4, 1 << 5, 1 << 6, 1 << 7];
+
+    #[test]
+    fn finds_num_lock_on_its_modifier() {
+        let keymap = keymap_with_modifier_keys();
+        // The usual map: Alt on Mod1, Num Lock on Mod2, Super on Mod4.
+        let usual = Modifiers::find(&keymap, &modmap(&[(3, 8), (4, 9), (6, 10)]));
+        assert_eq!(
+            usual,
+            Modifiers {
+                num_lock: M[2],
+                scroll_lock: 0,
+                alt: M[1],
+                super_: M[4],
+                stale: 0,
+            }
+        );
+        // Num Lock on Mod3, Scroll Lock on Mod5, Super on Mod4.
+        let moved = Modifiers::find(&keymap, &modmap(&[(5, 9), (7, 11), (6, 10)]));
+        assert_eq!(moved.num_lock, M[3]);
+        assert_eq!(moved.scroll_lock, M[5]);
+        assert_eq!(moved.super_, M[4]);
+        // No key sets Mod2 any more: a lock from before still counts as one.
+        assert_eq!(moved.stale, M[2]);
+        assert_eq!(moved.locks(), u16::from(ModMask::LOCK) | M[2] | M[3] | M[5]);
+        // No Alt in the map: Mod1. No Num Lock: Mod2.
+        assert_eq!(moved.alt, M[1]);
+        let empty = Modifiers::find(&keymap, &modmap(&[]));
+        assert_eq!(
+            (empty.num_lock, empty.alt, empty.super_, empty.stale),
+            (M[2], M[1], M[4], 0)
+        );
+        // Meta only counts without Alt; Alt in another column of its key counts.
+        let meta = Modifiers::find(&keymap, &modmap(&[(5, 14)]));
+        assert_eq!(meta.alt, M[3]);
+        let alt_first = Modifiers::find(&keymap, &modmap(&[(5, 14), (7, 8)]));
+        assert_eq!(alt_first.alt, M[5]);
+        // Shift, Lock and Control rows never count.
+        let low = Modifiers::find(&keymap, &modmap(&[(0, 8), (1, 9), (2, 10)]));
+        assert_eq!((low.alt, low.num_lock, low.super_), (M[1], M[2], M[4]));
+        // Alt on Mod2 and no Num Lock key: Mod2 is not ignored then.
+        let alt_on_m2 = Modifiers::find(&keymap, &modmap(&[(4, 8)]));
+        assert_eq!(
+            (alt_on_m2.alt, alt_on_m2.num_lock, alt_on_m2.stale),
+            (M[2], 0, 0)
+        );
+    }
+
+    #[test]
+    fn lock_variants_combines_each_lock_once() {
+        let lock = u16::from(ModMask::LOCK);
+        let mut two = lock_variants(lock | M[2]);
+        two.sort_unstable();
+        assert_eq!(two, [0, lock, M[2], lock | M[2]]);
+        let three: HashSet<u16> = lock_variants(lock | M[2] | M[5]).into_iter().collect();
+        assert_eq!(three.len(), 8);
+        assert!(three.iter().all(|v| v & !(lock | M[2] | M[5]) == 0));
+        assert_eq!(lock_variants(0), [0]);
+    }
+
+    #[test]
+    fn resolve_changes_with_the_keymap() {
+        let keymap = keymap_with_modifier_keys();
+        let usual = Modifiers::find(&keymap, &modmap(&[(3, 8), (4, 9), (6, 10)]));
+        let target = resolve(&keymap, &usual, "CTRL+ALT+d").unwrap();
+        assert_eq!(
+            target,
+            Target {
+                keycode: 12,
+                modifiers: u16::from(ModMask::CONTROL) | M[1],
+                ignored: u16::from(ModMask::LOCK) | M[2],
+                shown: "Ctrl+Alt+D".into(),
+            }
+        );
+        assert_eq!(target.combos().len(), 4);
+        assert_eq!(resolve(&keymap, &usual, "CTRL+ALT+d"), Ok(target.clone()));
+        // `d` moves to keycode 13.
+        let mut moved = keymap_with_modifier_keys();
+        moved.keysyms.swap(8, 10);
+        moved.keysyms.swap(9, 11);
+        let other = resolve(&moved, &usual, "CTRL+ALT+d").unwrap();
+        assert_eq!(other.keycode, 13);
+        assert_ne!(other, target);
+        // Num Lock on another modifier changes only what is ignored.
+        // (Keycode 15 keeps Mod2 in use.)
+        let num_lock_m3 = Modifiers::find(&keymap, &modmap(&[(3, 8), (4, 15), (5, 9), (6, 10)]));
+        let target_m3 = resolve(&keymap, &num_lock_m3, "CTRL+ALT+d").unwrap();
+        assert_eq!(target_m3.ignored, u16::from(ModMask::LOCK) | M[3]);
+        assert!(target_m3.matches(12, u16::from(ModMask::CONTROL) | M[1] | M[3]));
+        assert!(!target_m3.matches(12, u16::from(ModMask::CONTROL) | M[1] | M[2]));
+        // Without a key on Mod2, a Mod2 still locked from before is ignored too.
+        let stale = Modifiers::find(&keymap, &modmap(&[(3, 8), (5, 9), (6, 10)]));
+        let target_stale = resolve(&keymap, &stale, "CTRL+ALT+d").unwrap();
+        assert!(target_stale.matches(12, u16::from(ModMask::CONTROL) | M[1] | M[2] | M[3]));
+        assert_eq!(target_stale.combos().len(), 8);
+        // The XKB group in bits 13 and 14 does not count.
+        assert!(target.matches(12, u16::from(ModMask::CONTROL) | M[1] | (1 << 13)));
+        // Alt on the Num Lock bit can never be told apart: no key.
+        let alt_on_lock = Modifiers::find(&keymap, &modmap(&[(4, 8), (4, 9)]));
+        assert_eq!(
+            resolve(&keymap, &alt_on_lock, "CTRL+ALT+d"),
+            Err(Unbound::OnLock(Logical::Alt))
+        );
+        assert_eq!(
+            resolve(&keymap, &alt_on_lock, "CTRL+d").unwrap().keycode,
+            12
+        );
+        assert_eq!(resolve(&keymap, &usual, "CTRL+F13"), Err(Unbound::NoKey));
     }
 
     #[test]
@@ -1193,6 +1765,155 @@ mod tests {
         );
         hotkey.close();
         escape.close();
+    }
+
+    /// Waits up to two seconds for the next signal.
+    fn next_signal(signals: &async_channel::Receiver<Signal>) -> Option<Signal> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match signals.try_recv() {
+                Ok(signal) => return Some(signal),
+                Err(_) if Instant::now() >= deadline => return None,
+                Err(_) => std::thread::sleep(POLL),
+            }
+        }
+    }
+
+    /// Presses or releases `keycode` through XTEST.
+    fn fake_key(connection: &RustConnection, root: Window, kind: u8, keycode: u8) {
+        connection
+            .xtest_fake_input(kind, keycode, CURRENT_TIME, root, 0, 0, 0)
+            .unwrap();
+        connection.flush().unwrap();
+        std::thread::sleep(KEY_GAP);
+    }
+
+    /// Gives a keycode its keysyms back when a test ends, also on a failure.
+    struct Restore<'a> {
+        connection: &'a RustConnection,
+        keycode: u8,
+        keysyms: Vec<u32>,
+    }
+
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            let per_keycode = u8::try_from(self.keysyms.len()).unwrap();
+            let _ = self.connection.change_keyboard_mapping(
+                1,
+                self.keycode,
+                per_keycode,
+                &self.keysyms,
+            );
+            let _ = self.connection.flush();
+        }
+    }
+
+    /// Puts a keysym on a keycode that types nothing and takes it off again;
+    /// the grab follows both changes.
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn regrabs_when_a_key_moves() {
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        // F20 to F24: a keysym the layout lacks.
+        let (number, sym) = (20..=24)
+            .map(|n| (n, 0xffbe + n - 1))
+            .find(|&(_, sym)| keymap.keycode(sym).is_none())
+            .expect("a free keysym among F20 to F24");
+        let free = (keymap.first..=connection.setup().max_keycode)
+            .rev()
+            .find(|&keycode| keymap.keysyms_of(keycode).iter().all(|&s| s == 0))
+            .expect("a keycode without keysyms");
+        let trigger: &'static str = format!("CTRL+SHIFT+F{number}").leak();
+        let shortcut = NewBinding {
+            id: "moving".into(),
+            description: "moving".into(),
+            trigger: Some(trigger),
+        };
+        let (grabs, bindings, signals) = Grabs::bind(&[shortcut]).unwrap();
+        assert_eq!(bindings[0].trigger_description, "");
+        let per_keycode = keymap.per_keycode;
+        let restore = Restore {
+            connection: &connection,
+            keycode: free,
+            keysyms: vec![0; per_keycode],
+        };
+        let mut keysyms = vec![0; per_keycode];
+        keysyms[0] = sym;
+        connection
+            .change_keyboard_mapping(1, free, u8::try_from(per_keycode).unwrap(), &keysyms)
+            .unwrap()
+            .check()
+            .unwrap();
+        let shown = format!("Ctrl+Shift+F{number}");
+        let changed = |description: &str| {
+            Some(Signal::Changed(vec![Binding {
+                id: "moving".into(),
+                trigger_description: description.into(),
+            }]))
+        };
+        assert_eq!(next_signal(&signals), changed(&shown));
+        assert_eq!(grabs.bindings()[0].trigger_description, shown);
+        let control = keymap.keycode(XK_CONTROL_L).unwrap();
+        let shift = keymap.keycode(XK_SHIFT_L).unwrap();
+        for keycode in [control, shift, free] {
+            fake_key(&connection, root, xproto::KEY_PRESS_EVENT, keycode);
+        }
+        for keycode in [free, shift, control] {
+            fake_key(&connection, root, xproto::KEY_RELEASE_EVENT, keycode);
+        }
+        let key = |event| Some(Signal::Key("moving".into(), event));
+        assert_eq!(next_signal(&signals), key(ShortcutEvent::Pressed));
+        assert_eq!(next_signal(&signals), key(ShortcutEvent::Released));
+        drop(restore);
+        assert_eq!(next_signal(&signals), changed(""));
+        assert_eq!(grabs.bindings()[0].trigger_description, "");
+        grabs.close();
+    }
+
+    /// Turns Num Lock on for the test, whichever modifier it sets, and back
+    /// off afterwards. The Num Lock light of the desktop blinks briefly.
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn hears_a_hotkey_with_num_lock_on() {
+        struct Toggle<'a>(&'a RustConnection, Window, u8);
+        impl Drop for Toggle<'_> {
+            fn drop(&mut self) {
+                fake_key(self.0, self.1, xproto::KEY_PRESS_EVENT, self.2);
+                fake_key(self.0, self.1, xproto::KEY_RELEASE_EVENT, self.2);
+            }
+        }
+        let (connection, root) = connect().unwrap();
+        let (keymap, mods) = read_keyboard(&connection).unwrap();
+        let num_lock = keymap.keycode(XK_NUM_LOCK).expect("a Num Lock key");
+        let state = || {
+            let pointer = connection.query_pointer(root).unwrap().reply().unwrap();
+            u16::from(pointer.mask)
+        };
+        let _toggle = (state() & mods.num_lock == 0).then(|| {
+            let toggle = Toggle(&connection, root, num_lock);
+            fake_key(&connection, root, xproto::KEY_PRESS_EVENT, num_lock);
+            fake_key(&connection, root, xproto::KEY_RELEASE_EVENT, num_lock);
+            toggle
+        });
+        assert_ne!(state() & mods.num_lock, 0, "Num Lock is on");
+        let shortcut = NewBinding {
+            id: "test".into(),
+            description: "test".into(),
+            trigger: Some("CTRL+SHIFT+Pause"),
+        };
+        let (grabs, _, signals) = Grabs::bind(&[shortcut]).unwrap();
+        let keys = [XK_CONTROL_L, XK_SHIFT_L, 0xff13].map(|sym| keymap.keycode(sym).unwrap());
+        for keycode in keys {
+            fake_key(&connection, root, xproto::KEY_PRESS_EVENT, keycode);
+        }
+        for keycode in keys.into_iter().rev() {
+            fake_key(&connection, root, xproto::KEY_RELEASE_EVENT, keycode);
+        }
+        let key = |event| Some(Signal::Key("test".into(), event));
+        assert_eq!(next_signal(&signals), key(ShortcutEvent::Pressed));
+        assert_eq!(next_signal(&signals), key(ShortcutEvent::Released));
+        grabs.close();
     }
 
     #[test]
