@@ -4882,7 +4882,9 @@ fn stop_recording(app: Rc<App>, after_silence: bool) {
     app.announce(&announce::recording_stopped(after_silence), Urgency::Normal);
     glib::spawn_future_local(async move {
         let heard = Heard::from_recording(recorder, ran, aggressive).await;
-        if heard.is_ok() {
+        // Even a silent recording reached MIN_SAMPLES. A short one may
+        // have received nothing from the microphone.
+        if matches!(heard, Ok(Ok(_) | Err(Heard::Silent))) {
             preroll::recorded(&app);
         }
         // As on macOS, right after the recorder stopped.
