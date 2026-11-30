@@ -514,6 +514,11 @@ impl Hotkeys {
         self.binding
     }
 
+    /// Why the last bind failed, until the next one begins.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused
     }
