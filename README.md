@@ -200,6 +200,19 @@ server with OpenAI's API, such as LM Studio, Ollama or vLLM, add a profile
 under OpenAI Compatible, then pick OpenAI Compatible and the profile under
 Engine.
 
+AppImage, with all four plugins inside, built in an Ubuntu 26.04 container
+through Docker or Podman (or with `--host` on a system with the dependencies above):
+
+```sh
+tools/appimage/build-appimage.sh
+target/appimage/TypeWhisper-*.AppImage
+```
+
+It runs on distributions with GTK 4.18 and a glibc at least as new as Ubuntu
+26.04's. On its first start it writes `~/.local/share/applications/com.typewhisper.TypeWhisper.desktop`
+pointing at itself, which the portals need, unless another installation already
+has that file.
+
 Flatpak:
 
 ```sh
