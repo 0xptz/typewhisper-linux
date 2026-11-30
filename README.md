@@ -155,7 +155,8 @@ format such as `CTRL+ALT+d`, and are not part of sync. The keys follow changes
 of the keyboard layout, such as `setxkbmap` or `xmodmap`, and work with Caps Lock,
 Num Lock and Scroll Lock on, whichever modifier the layout puts them on. With
 several layouts, the key is the one that types the letter in the first layout
-that has it, in every layout.
+that has it, in every layout. How the X11 and AppImage items of November 2026
+were decided and done is in [docs/x11-2026-11.md](docs/x11-2026-11.md).
 
 The settings are kept in `typewhisper/settings.json` in the config folder
 (`~/.var/app/com.typewhisper.TypeWhisper/config` for the Flatpak), with the
