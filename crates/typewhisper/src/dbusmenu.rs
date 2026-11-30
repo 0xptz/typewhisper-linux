@@ -41,9 +41,11 @@ impl Node {
         let children = if depth == 0 {
             Vec::new()
         } else {
+            // Any negative depth stays -1, so that i32::MIN cannot overflow.
+            let next = if depth < 0 { -1 } else { depth - 1 };
             self.children
                 .iter()
-                .map(|child| child.layout(depth - 1, names))
+                .map(|child| child.layout(next, names))
                 .collect()
         };
         Node {
@@ -330,6 +332,8 @@ mod tests {
         let shallow = top.children.iter().find(|c| c.id == engines).unwrap();
         assert!(shallow.children.is_empty(), "depth 1 leaves out submenus");
         assert_eq!(root.layout(-1, &[]), root);
+        // Any negative depth means all levels, the lowest one too.
+        assert_eq!(root.layout(i32::MIN, &[]), root);
         assert!(root.layout(0, &[]).children.is_empty());
 
         let labels = root.layout(-1, &["label".to_owned()]);
