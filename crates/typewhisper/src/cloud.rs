@@ -81,8 +81,22 @@ pub fn explain(error: &PluginError, engine: &str) -> String {
         error_kind::AUTHENTICATION => {
             n_("{engine} rejected the API key. Replace it in the TypeWhisper window.")
         }
-        error_kind::PERMISSION => n_("This {engine} key does not have permission for the request."),
-        error_kind::RATE_LIMIT => n_("{engine} rate limit reached. Wait and try again."),
+        error_kind::PERMISSION => {
+            if let Some(text) = with_detail(n_("{engine} could not complete the request: {detail}"))
+            {
+                return text;
+            }
+            n_("This {engine} key does not have permission for the request.")
+        }
+        // An account without credit is refused as a rate limit too, and
+        // waiting never helps there.
+        error_kind::RATE_LIMIT => {
+            if let Some(text) = with_detail(n_("{engine} could not complete the request: {detail}"))
+            {
+                return text;
+            }
+            n_("{engine} rate limit reached. Wait and try again.")
+        }
         error_kind::NETWORK => {
             if let Some(text) = with_detail(n_("Could not reach {engine}: {detail}")) {
                 return text;
@@ -242,6 +256,30 @@ mod tests {
             assert_eq!(
                 explained(kind),
                 "Groq could not complete the request. Check the selected model and try again."
+            );
+        }
+        assert_eq!(
+            explained(error_kind::PERMISSION),
+            "This Groq key does not have permission for the request."
+        );
+        assert_eq!(
+            explained(error_kind::RATE_LIMIT),
+            "Groq rate limit reached. Wait and try again."
+        );
+    }
+
+    #[test]
+    fn passes_on_the_servers_reason_for_a_refusal() {
+        for kind in [error_kind::PERMISSION, error_kind::RATE_LIMIT] {
+            let refused = PluginError::Plugin {
+                code: -32020,
+                message: "API error 429: You exceeded your current quota".into(),
+                kind: Some(kind.into()),
+                detail: Some("You exceeded your current quota".into()),
+            };
+            assert_eq!(
+                explain(&refused, "OpenAI"),
+                "OpenAI could not complete the request: You exceeded your current quota"
             );
         }
     }
