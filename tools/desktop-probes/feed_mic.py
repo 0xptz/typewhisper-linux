@@ -11,6 +11,7 @@ The microphone is a pipe source that reads raw s16le 16 kHz mono from a FIFO:
 Silence goes before (default 0.5 s) and after (default 1.0 s) the file. Takes
 mono 16-bit WAVs at any rate and resamples them linearly to 16 kHz."""
 import array
+import fcntl
 import os
 import sys
 import time
@@ -49,7 +50,13 @@ data = samples.tobytes()
 # not keep the FIFO open for reading at all times, and opening it for writing
 # alone waits for a reader, maybe for ever. A chunk the pipe has no room for
 # is dropped, as a microphone's sound would be, so the timing stays real.
+# The pipe holds one page (128 ms) rather than 64 KiB (2 s), so that sound
+# nothing reads does not pile up and reach the recording late.
 out = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+try:
+    fcntl.fcntl(out, fcntl.F_SETPIPE_SZ, 4096)
+except OSError:
+    pass
 try:
     start = time.monotonic()
     for offset in range(0, len(data), CHUNK * 2):
