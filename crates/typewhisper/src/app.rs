@@ -625,6 +625,12 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         #[weak]
         app,
         move |application| {
+            // What the app owns on the X11 clipboard would go with it; the
+            // clipboard manager takes it over meanwhile. Elsewhere this
+            // returns at once.
+            let handing = std::thread::spawn(|| {
+                tw_platform::x11::hand_off(tw_platform::x11::HAND_OFF_TIMEOUT)
+            });
             feedback::quit(&app);
             if app.state.borrow().kwin_script
                 && let Some(connection) = application.dbus_connection()
@@ -633,6 +639,18 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
             }
             if let Some(kglobalaccel) = app.state.borrow().kglobalaccel.as_ref() {
                 kglobalaccel.release_now();
+            }
+            use tw_platform::x11::HandOff;
+            match handing.join() {
+                Ok(HandOff::Saved | HandOff::NotOwner | HandOff::NoManager) => {}
+                Ok(HandOff::Transient) => eprintln!(
+                    "typewhisper: quit during a paste; the clipboard is empty, as its previous \
+                     content was not put back yet"
+                ),
+                Ok(other) => eprintln!(
+                    "typewhisper: the clipboard manager did not take the clipboard over: {other:?}"
+                ),
+                Err(_) => {}
             }
         }
     ));
