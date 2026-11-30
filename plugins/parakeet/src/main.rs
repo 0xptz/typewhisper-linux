@@ -210,10 +210,41 @@ fn notify(out: &mut impl Write, method: &str, params: Value) -> io::Result<()> {
     )
 }
 
+/// The hidden file the archive is downloaded to.
+fn archive_path(models: &Path) -> PathBuf {
+    models.join(format!(".{MODEL_ID}.tar.bz2.part"))
+}
+
+/// The hidden folder the archive is unpacked into before the model moves to
+/// its place.
+fn staging_path(models: &Path) -> PathBuf {
+    models.join(format!(".{MODEL_ID}.unpack"))
+}
+
+/// Removes the archive and the staging folder of a download from the models
+/// folder. A plugin the host stopped during a download could not remove its own.
+fn remove_leftovers(models: &Path) {
+    let _ = fs::remove_file(archive_path(models));
+    let _ = fs::remove_dir_all(staging_path(models));
+}
+
 fn download_model(data_dir: &Path, out: &mut impl Write) -> Result<(), String> {
     let models = data_dir.join("models");
     fs::create_dir_all(&models).map_err(|e| e.to_string())?;
-    let archive = models.join(format!(".{MODEL_ID}.tar.bz2.part"));
+    remove_leftovers(&models);
+
+    let result = fetch_model(&models, out);
+    if result.is_err() {
+        remove_leftovers(&models);
+    }
+    result
+}
+
+/// Downloads the archive, checks it and unpacks it into the model's folder. On
+/// an error the archive and the staging folder may stay behind for the caller
+/// to remove.
+fn fetch_model(models: &Path, out: &mut impl Write) -> Result<(), String> {
+    let archive = archive_path(models);
 
     let response = ureq::get(MODEL_URL).call().map_err(|e| e.to_string())?;
     let mut body = response.into_body().into_reader();
@@ -245,7 +276,6 @@ fn download_model(data_dir: &Path, out: &mut impl Write) -> Result<(), String> {
         .map(|b| format!("{b:02x}"))
         .collect();
     if digest != MODEL_SHA256 {
-        let _ = fs::remove_file(&archive);
         return Err("the downloaded file does not match the expected checksum".into());
     }
 
@@ -254,7 +284,7 @@ fn download_model(data_dir: &Path, out: &mut impl Write) -> Result<(), String> {
         "models.progress",
         json!({"modelId": MODEL_ID, "receivedBytes": received, "totalBytes": MODEL_BYTES, "unpacking": true}),
     );
-    let staging = models.join(format!(".{MODEL_ID}.unpack"));
+    let staging = staging_path(models);
     let _ = fs::remove_dir_all(&staging);
     let reader = bzip2::read::BzDecoder::new(fs::File::open(&archive).map_err(|e| e.to_string())?);
     // tar's unpack refuses entries that would leave the target folder.
@@ -358,5 +388,31 @@ mod tests {
         assert!(session_options(Path::new(" data")).is_err());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn removes_only_its_own_leftovers() {
+        let models =
+            std::env::temp_dir().join(format!("tw-parakeet-leftovers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&models);
+        let unpacked = staging_path(&models).join(ARCHIVE_ROOT);
+        fs::create_dir_all(&unpacked).unwrap();
+        fs::write(unpacked.join("tokens.txt"), b"x").unwrap();
+        fs::write(archive_path(&models), b"x").unwrap();
+        fs::create_dir_all(models.join(MODEL_ID)).unwrap();
+        fs::write(models.join(MODEL_ID).join("tokens.txt"), b"x").unwrap();
+        fs::write(models.join(".other.tar.bz2.part"), b"x").unwrap();
+        fs::create_dir_all(models.join(".other.unpack")).unwrap();
+
+        remove_leftovers(&models);
+
+        assert!(!archive_path(&models).exists());
+        assert!(!staging_path(&models).exists());
+        assert!(models.join(MODEL_ID).join("tokens.txt").is_file());
+        assert!(models.join(".other.tar.bz2.part").is_file());
+        assert!(models.join(".other.unpack").is_dir());
+        // A folder that does not exist is no error.
+        remove_leftovers(&models.join("missing"));
+        let _ = fs::remove_dir_all(&models);
     }
 }
