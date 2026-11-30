@@ -5,6 +5,7 @@
 use std::cell::Cell;
 
 use adw::prelude::*;
+use gtk::glib;
 use tw_platform::i18n::{n_, tr, tr_with};
 use tw_plugin_host::PluginError;
 use tw_plugin_protocol::error_kind;
@@ -105,7 +106,11 @@ impl ApiKeyGroup {
         entry.add_suffix(&remove);
         let group = adw::PreferencesGroup::builder()
             .title(tr("API Key"))
-            .description(tr_with(PRIVACY, &[("engine", name)]))
+            // The group reads its description as markup, the name is plain text.
+            .description(glib::markup_escape_text(&tr_with(
+                PRIVACY,
+                &[("engine", name)],
+            )))
             .build();
         group.add(&entry);
         Self {
