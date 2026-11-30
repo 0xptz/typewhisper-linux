@@ -1044,8 +1044,16 @@ enum Read {
     },
     /// More than the budget; whatever arrived is dropped.
     TooLarge,
-    /// No answer in time, or the connection failed; whatever arrived is dropped.
+    /// No answer in time, the connection failed or the owner broke off an
+    /// INCR transfer; whatever arrived is dropped.
     Failed,
+}
+
+/// Whether a property read back holds content: one that was never written
+/// (or was deleted) has type None and format 0, and only 8, 16 and 32 can be
+/// served again.
+fn is_content(type_: Atom, format: u8) -> bool {
+    type_ != NONE && matches!(format, 8 | 16 | 32)
 }
 
 /// Asks the owner of `selection` for `target` into `property` of `window`
@@ -1123,6 +1131,11 @@ fn read_reply(
         return Read::Failed;
     };
     if reply.type_ != atoms.incr {
+        // An owner that names a property but never writes it gave nothing,
+        // as if it had refused.
+        if !is_content(reply.type_, reply.format) {
+            return Read::Refused;
+        }
         if reply.bytes_after > 0 {
             return Read::Failed;
         }
@@ -1161,6 +1174,11 @@ fn read_reply(
         let Some(piece) = get() else {
             return Read::Failed;
         };
+        // A piece that is gone again, or of no format, breaks the transfer;
+        // read as the empty last piece it would cut the content short.
+        if !is_content(piece.type_, piece.format) {
+            return Read::Failed;
+        }
         let (type_, format) = *kind.get_or_insert((piece.type_, piece.format));
         if piece.value.is_empty() {
             return Read::Data {
@@ -2734,6 +2752,120 @@ mod tests {
                 .any(|item| item.target == server.atoms.utf8_string)
         );
         put_back(before);
+    }
+
+    #[test]
+    fn content_needs_a_type_and_a_format() {
+        assert!(is_content(31, 8));
+        assert!(is_content(4, 32));
+        assert!(!is_content(NONE, 0), "a property never written");
+        assert!(!is_content(31, 0));
+        assert!(!is_content(31, 24));
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn an_unwritten_answer_is_no_content() {
+        let (connection, root) = connect().unwrap();
+        let atoms = Atoms::intern(&connection).unwrap();
+        let window = hidden_window(&connection, root).unwrap();
+        let [property] = intern_all(&connection, ["TYPEWHISPER_TEST_UNWRITTEN"]).unwrap();
+        let until = Instant::now() + TOTAL;
+        let read = || read_reply(&connection, window, property, &atoms, 1 << 20, IDLE, until);
+        connection.delete_property(window, property).unwrap();
+        assert!(matches!(read(), Read::Refused), "never written");
+        // Empty text is content.
+        connection
+            .change_property8(PropMode::REPLACE, window, property, atoms.utf8_string, b"")
+            .unwrap();
+        let Read::Data {
+            type_,
+            format,
+            data,
+        } = read()
+        else {
+            panic!("empty text not read");
+        };
+        assert_eq!((type_, format, data.len()), (atoms.utf8_string, 8, 0));
+        // An INCR transfer whose piece is gone again: the NEW_VALUE of the
+        // INCR property itself is still queued when its piece is fetched.
+        connection
+            .change_property32(PropMode::REPLACE, window, property, atoms.incr, &[16])
+            .unwrap();
+        connection.flush().unwrap();
+        assert!(matches!(read(), Read::Failed));
+        connection.destroy_window(window).unwrap();
+        connection.flush().unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn an_unwritten_png_leaves_the_other_image() {
+        let before = before();
+        let (ready, started) = std::sync::mpsc::channel();
+        let owner = std::thread::spawn(move || {
+            let (connection, root) = connect().unwrap();
+            let atoms = Atoms::intern(&connection).unwrap();
+            let window = hidden_window(&connection, root).unwrap();
+            let [png, bmp] = intern_all(&connection, [PNG_NAME, "image/bmp"]).unwrap();
+            connection
+                .set_selection_owner(window, atoms.clipboard, CURRENT_TIME)
+                .unwrap();
+            connection.flush().unwrap();
+            ready.send(()).unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let request = match next_event(&connection, until).unwrap() {
+                    Some(Event::SelectionRequest(request)) => request,
+                    Some(Event::SelectionClear(_)) | None => break,
+                    Some(_) => continue,
+                };
+                let target = request.target;
+                if target == atoms.targets {
+                    connection
+                        .change_property32(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            request.property,
+                            AtomEnum::ATOM,
+                            &[atoms.targets, png, bmp],
+                        )
+                        .unwrap();
+                } else if target == bmp {
+                    connection
+                        .change_property8(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            request.property,
+                            bmp,
+                            b"BM picture",
+                        )
+                        .unwrap();
+                }
+                // image/png: the property is named but never written.
+                let notify = SelectionNotifyEvent {
+                    response_type: xproto::SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: request.time,
+                    requestor: request.requestor,
+                    selection: request.selection,
+                    target,
+                    property: request.property,
+                };
+                connection
+                    .send_event(false, request.requestor, EventMask::NO_EVENT, notify)
+                    .unwrap();
+                connection.flush().unwrap();
+            }
+        });
+        started.recv().unwrap();
+        let read = read_clipboard(1 << 20, IDLE, TOTAL).unwrap();
+        let (connection, _) = connect().unwrap();
+        let [bmp] = intern_all(&connection, ["image/bmp"]).unwrap();
+        assert_eq!(read.len(), 1, "only the BMP: {read:?}");
+        assert_eq!((read[0].target, &*read[0].data), (bmp, &b"BM picture"[..]));
+        put_back(before);
+        owner.join().unwrap();
     }
 
     #[test]
