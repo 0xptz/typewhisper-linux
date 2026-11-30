@@ -155,6 +155,11 @@ msgstr ""
 msgid "This combination is reserved."
 msgstr ""
 
+#. Leave {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting."
+msgstr ""
+
 #. Leave {error} as it is.
 #: crates/tw-platform/src/settings.rs
 msgid "There is no folder for the settings file: {error}"

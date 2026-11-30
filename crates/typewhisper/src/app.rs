@@ -638,17 +638,23 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         glib::clone!(
             #[weak]
             app,
+            #[upgrade_or]
+            false,
             move |app_ids| {
+                // The list replaces the file's whole list, so it is refused
+                // while it was built on a stand-in.
+                let list = app_ids.iter().cloned().map(Value::String).collect();
                 let saved = app
                     .settings
                     .borrow_mut()
-                    .set_strings(settings::TERMINAL_APPS, app_ids);
-                if let Err(error) = saved {
+                    .set_built(vec![(settings::TERMINAL_APPS, Value::Array(list))]);
+                if let Err(error) = &saved {
                     app.toast(&tr_with(
                         "The setting could not be saved: {error}",
                         &[("error", &error.to_string())],
                     ));
                 }
+                saved.is_ok()
             }
         ),
     );
@@ -1080,15 +1086,14 @@ impl App {
             && self.state.borrow().phase == Phase::Idle
     }
 
-    /// Saves the keys the user recorded, in an X11 session.
-    fn save_triggers(&self, triggers: &Triggers) {
-        let saved = self.settings.borrow_mut().set_values(vec![(
+    /// Saves the keys the user recorded, in an X11 session. They replace
+    /// the keys of all hotkeys in the file, so they are refused while they
+    /// were built on a stand-in.
+    fn save_triggers(&self, triggers: &Triggers) -> std::io::Result<()> {
+        self.settings.borrow_mut().set_built(vec![(
             settings::X11_HOTKEY_TRIGGERS,
             hotkeys::triggers_to_value(triggers),
-        )]);
-        if let Err(error) = saved {
-            eprintln!("typewhisper: the hotkeys' keys could not be saved: {error}");
-        }
+        )])
     }
 
     /// A recording runs on the hotkeys' open session, whose listener must
@@ -1278,6 +1283,22 @@ impl App {
     /// How long recovery recordings stay, as saved.
     fn retention(&self) -> Retention {
         retention_in(&self.settings.borrow())
+    }
+
+    /// The retention Recovery shows. While it only stands in, that is the
+    /// default, which applies once the set-aside or unreadable file is gone
+    /// unless one is picked, and not Never, which only keeps the recordings
+    /// until then: picking Never then is a change, and saves it.
+    fn shown_retention(&self) -> Retention {
+        let stands_in = self
+            .settings
+            .borrow()
+            .stands_in(settings::DICTATION_RECOVERY_RETENTION_DAYS);
+        if stands_in {
+            Retention::DEFAULT
+        } else {
+            self.retention()
+        }
     }
 
     /// Removes the recovery recordings past their time, and lists the rest.
@@ -2343,12 +2364,12 @@ impl server_profiles::Host for ServerHost {
         let Some(app) = self.0.upgrade() else {
             return Ok(());
         };
-        let mut stored = app.settings.borrow_mut();
-        stored.set_plugin_value(
-            tw_openai_compatible::PLUGIN_ID,
-            server_profiles::PROFILES,
-            profiles.clone(),
-        )
+        // The list replaces the file's whole list, so it is refused while
+        // it was built on a stand-in.
+        let key = settings::plugin_key(tw_openai_compatible::PLUGIN_ID, server_profiles::PROFILES);
+        app.settings
+            .borrow_mut()
+            .set_built(vec![(&key, profiles.clone())])
     }
 
     fn changed(&self, _settings: &PluginSettings) {
@@ -3163,7 +3184,21 @@ async fn apply_triggers(
             return;
         }
     }
-    app.save_triggers(&triggers);
+    if let Err(error) = app.save_triggers(&triggers) {
+        // Keys that would not survive a restart do not stay either.
+        app.hotkeys.borrow_mut().set_triggers(old);
+        if !app.hotkeys.borrow().is_paused() {
+            wait_to_rebind(&app).await;
+            let list = rebind_list(&app);
+            bind_hotkeys(Rc::clone(&app), list).await;
+        }
+        app.toast(&tr_with(
+            "The setting could not be saved: {error}",
+            &[("error", &error.to_string())],
+        ));
+        app.refresh_hotkeys();
+        return;
+    }
     if let Some(from) = moved {
         app.toast(&tr_with(
             "Shortcut moved from {action}.",
@@ -4304,14 +4339,14 @@ fn start_recovery(app: &Rc<App>) {
     }
 
     let page = &app.ui.recovery;
-    page.show_retention(retention);
+    page.show_retention(app.shown_retention());
     page.retention.connect_selected_notify(glib::clone!(
         #[weak]
         app,
         move |_| {
             let retention = app.ui.recovery.chosen_retention();
-            let previous = app.retention();
-            if retention == previous {
+            let shown = app.shown_retention();
+            if retention == shown {
                 return;
             }
             let before = app
@@ -4329,7 +4364,7 @@ fn start_recovery(app: &Rc<App>) {
                 app.settings
                     .borrow_mut()
                     .undo(settings::DICTATION_RECOVERY_RETENTION_DAYS, before);
-                app.ui.recovery.show_retention(previous);
+                app.ui.recovery.show_retention(shown);
                 app.toast(&tr_with(
                     "The setting could not be saved: {error}",
                     &[("error", &error.to_string())],

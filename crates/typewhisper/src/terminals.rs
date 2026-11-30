@@ -64,8 +64,9 @@ pub fn is_terminal(app_id: &str, added: &[String]) -> bool {
         && (BUILT_IN.contains(&id.as_str()) || added.iter().any(|other| normalized(other) == id))
 }
 
-/// Receives the whole list after every change.
-type Save = Box<dyn Fn(&[String])>;
+/// Receives the whole list after every change, and tells whether it was
+/// saved.
+type Save = Box<dyn Fn(&[String]) -> bool>;
 
 /// The "Terminal Apps" settings group: the terminals the user added, each with
 /// a button that removes it, and a button that opens the app picker.
@@ -78,11 +79,12 @@ pub struct TerminalApps {
 }
 
 impl TerminalApps {
-    /// Fills `group` with `app_ids`. `save` gets the whole list after every change.
+    /// Fills `group` with `app_ids`. `save` gets the whole list after every
+    /// change; a list it could not save goes back to the one before.
     pub fn new(
         group: &adw::PreferencesGroup,
         app_ids: Vec<String>,
-        save: impl Fn(&[String]) + 'static,
+        save: impl Fn(&[String]) -> bool + 'static,
     ) -> Rc<Self> {
         let select = adw::ButtonRow::builder().title(tr("Select Apps…")).build();
         group.add(&select);
@@ -107,17 +109,21 @@ impl TerminalApps {
         self.app_ids.borrow().iter().any(|id| id == app_id)
     }
 
-    /// Adds `app_id`, or removes it when it is in the list, and saves the list.
+    /// Adds `app_id`, or removes it when it is in the list, and saves the
+    /// list. A list that could not be saved goes back.
     fn toggle(self: &Rc<Self>, app_id: &str) {
         {
             let mut app_ids = self.app_ids.borrow_mut();
-            match app_ids.iter().position(|id| id == app_id) {
+            let mut changed = app_ids.clone();
+            match changed.iter().position(|id| id == app_id) {
                 Some(index) => {
-                    app_ids.remove(index);
+                    changed.remove(index);
                 }
-                None => app_ids.push(app_id.to_owned()),
+                None => changed.push(app_id.to_owned()),
             }
-            (self.save)(&app_ids);
+            if (self.save)(&changed) {
+                *app_ids = changed;
+            }
         }
         self.show_rows();
     }
@@ -191,6 +197,8 @@ impl TerminalApps {
                     && this.contains(&app_id) != check.is_active()
                 {
                     this.toggle(&app_id);
+                    // A list that could not be saved went back.
+                    check.set_active(this.contains(&app_id));
                 }
             });
             list.append(&row);

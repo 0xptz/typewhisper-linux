@@ -12,7 +12,7 @@
 //! save until the file can be read again. [`Settings::problem`] tells which
 //! happened, so the app can say so.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -190,7 +190,15 @@ pub struct Settings {
     /// that could not be saved, leaves the list: its value is only the
     /// stand-in for the one in the file.
     touched: BTreeMap<String, Option<Value>>,
+    /// The keys whose value in the file, read only after the start, differs
+    /// from the stand-in the app started with. A list or map the app holds
+    /// for such a key was built on the stand-in, so
+    /// [`set_built`](Self::set_built) refuses to write it.
+    stale: BTreeSet<String>,
     problem: Option<LoadProblem>,
+    /// Whether a broken file set aside at an earlier start still lies next
+    /// to this one: a key the file lacks may then hold its value there.
+    aside_earlier: bool,
 }
 
 /// What reading the file found.
@@ -240,7 +248,10 @@ impl Settings {
     pub fn load_from(path: PathBuf) -> Self {
         let mut settings = Self::empty(Some(path.clone()));
         match read(&path) {
-            Found::Values(values) => settings.values = values,
+            Found::Values(values) => {
+                settings.values = values;
+                settings.aside_earlier = has_aside(&path);
+            }
             Found::Broken(reason) => match set_aside_broken(&path) {
                 Ok(aside) => {
                     eprintln!(
@@ -292,7 +303,9 @@ impl Settings {
             values: Map::new(),
             blocked: None,
             touched: BTreeMap::new(),
+            stale: BTreeSet::new(),
             problem: None,
+            aside_earlier: false,
         }
     }
 
@@ -476,6 +489,37 @@ impl Settings {
         self.save()
     }
 
+    /// Changes values that the caller built from what it read, such as a
+    /// list or a map, and writes the file once. Such a value replaces the
+    /// file's whole list or map, so it is never built on a stand-in: while
+    /// the file could not be read, and after it was read again for a key
+    /// whose value in the file differs from the one the app started with,
+    /// nothing changes in memory and an error tells why. Changes kept
+    /// meanwhile are still laid over the file once it can be read.
+    pub fn set_built(&mut self, values: Vec<(&str, Value)>) -> io::Result<()> {
+        if self.blocked.is_some() {
+            self.unblock()?;
+        }
+        if let Some(path) = &self.path
+            && values.iter().any(|(key, _)| self.stale.contains(*key))
+        {
+            let refusal = io::Error::other(tr_with(
+                "{file} was read only after TypeWhisper started; restart TypeWhisper to change this setting.",
+                &[("file", &path.display().to_string())],
+            ));
+            // The refusal tells more than an error from writing the changes
+            // kept meanwhile, which only goes to the log.
+            if let Err(error) = self.save() {
+                eprintln!("typewhisper: saving the settings: {error}");
+            }
+            return Err(refusal);
+        }
+        for (key, value) in values {
+            self.put(key, value);
+        }
+        self.save()
+    }
+
     /// Puts back the value a key had before a change that could not be
     /// saved, in memory only: `before` is what [`value`](Self::value) gave
     /// before the change. The file still holds what it held, and while it
@@ -486,15 +530,17 @@ impl Settings {
     }
 
     /// Whether the value of `key` only stands in for one the app could not
-    /// read: the file was set aside, or cannot be read yet, and the key was
-    /// not set since. Such a value is a default, not the user's choice, so
-    /// nothing should be deleted on its account.
+    /// read: the file was set aside, now or at an earlier start while the
+    /// set-aside file still lies next to it, or it cannot be read yet, and
+    /// the key was not set since. Such a value is a default, not the user's
+    /// choice, so nothing should be deleted on its account.
     pub fn stands_in(&self, key: &str) -> bool {
-        let unknown = match self.problem {
-            Some(LoadProblem::SetAside { .. }) => true,
-            Some(LoadProblem::Unreadable { .. }) => self.blocked.is_some(),
-            None => false,
-        };
+        let unknown = self.aside_earlier
+            || match self.problem {
+                Some(LoadProblem::SetAside { .. }) => true,
+                Some(LoadProblem::Unreadable { .. }) => self.blocked.is_some(),
+                None => false,
+            };
         unknown && !self.values.contains_key(key)
     }
 
@@ -526,31 +572,51 @@ impl Settings {
     /// it can be, the values changed meanwhile are laid over it and saving
     /// goes on; until then, the file is left as it is and an error tells why.
     fn save(&mut self) -> io::Result<()> {
-        let Some(path) = &self.path else {
-            return Err(io::Error::other(tr_with(
-                "There is no folder for the settings file: {error}",
-                &[("error", self.blocked.as_deref().unwrap_or_default())],
-            )));
-        };
         if self.blocked.is_some() {
-            match read(path) {
-                Found::Values(mut on_disk) => {
-                    for key in std::mem::take(&mut self.touched).into_keys() {
-                        match self.values.remove(&key) {
-                            Some(value) => on_disk.insert(key, value),
-                            None => on_disk.remove(&key),
-                        };
-                    }
-                    self.values = on_disk;
-                    self.blocked = None;
-                }
-                Found::Broken(reason) => return Err(refused(path, &reason)),
-                Found::Unreadable(error) => return Err(refused(path, &error.to_string())),
-            }
+            self.unblock()?;
         }
+        let Some(path) = &self.path else {
+            return Err(no_folder(""));
+        };
         let text = serde_json::to_string_pretty(&self.values)?;
         crate::files::write_private(&crate::files::link_target(path), text.as_bytes())
     }
+
+    /// Reads the file that could not be read before. Once it can be, the
+    /// values changed meanwhile are laid over it in memory, and keys whose
+    /// value in the file differs from the stand-in become stale; until then,
+    /// an error tells why.
+    fn unblock(&mut self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Err(no_folder(self.blocked.as_deref().unwrap_or_default()));
+        };
+        let mut on_disk = match read(path) {
+            Found::Values(on_disk) => on_disk,
+            Found::Broken(reason) => return Err(refused(path, &reason)),
+            Found::Unreadable(error) => return Err(refused(path, &error.to_string())),
+        };
+        for (key, value) in &on_disk {
+            if !self.touched.contains_key(key) && self.values.get(key) != Some(value) {
+                self.stale.insert(key.clone());
+            }
+        }
+        for key in std::mem::take(&mut self.touched).into_keys() {
+            match self.values.remove(&key) {
+                Some(value) => on_disk.insert(key, value),
+                None => on_disk.remove(&key),
+            };
+        }
+        self.values = on_disk;
+        self.blocked = None;
+        Ok(())
+    }
+}
+
+fn no_folder(error: &str) -> io::Error {
+    io::Error::other(tr_with(
+        "There is no folder for the settings file: {error}",
+        &[("error", error)],
+    ))
 }
 
 /// Moves a broken settings file aside. Behind a link, the target is copied
@@ -567,6 +633,20 @@ fn set_aside_broken(path: &Path) -> io::Result<PathBuf> {
         return Err(error);
     }
     Ok(aside)
+}
+
+/// Whether a broken file was set aside next to `path` before, under the
+/// name [`set_aside_broken`] gives it.
+fn has_aside(path: &Path) -> bool {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let prefix = format!("{}.broken-", name.to_string_lossy());
+    std::fs::read_dir(folder).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(&prefix))
+    })
 }
 
 fn refused(path: &Path, reason: &str) -> io::Error {
@@ -1069,6 +1149,62 @@ mod tests {
     }
 
     #[test]
+    fn a_built_value_never_replaces_one_the_app_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if running_as_root() {
+            return;
+        }
+        let folder = Folder::new("built");
+        let path = folder.0.join("settings.json");
+        let profiles = plugin_key("com.typewhisper.openai-compatible", "profiles");
+        std::fs::write(
+            &path,
+            format!(r#"{{"{profiles}": [{{"id": "a"}}, {{"id": "b"}}, {{"id": "c"}}]}}"#),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut settings = Settings::load_from(path.clone());
+        assert_eq!(settings.value(&profiles), None);
+        // A profile added to the stand-in list is refused, and not kept.
+        let local = serde_json::json!([{"id": "local"}]);
+        assert!(
+            settings
+                .set_built(vec![(&profiles, local.clone())])
+                .is_err()
+        );
+        assert_eq!(settings.value(&profiles), None);
+        assert!(settings.set_bool(PRESERVE_CLIPBOARD, true).is_err());
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The app's list was built on the stand-in; the file holds another.
+        let refused = settings.set_built(vec![(&profiles, local.clone())]);
+        assert!(refused.unwrap_err().to_string().contains("restart"));
+        // The change kept meanwhile was laid over the file all the same.
+        assert!(Settings::load_from(path.clone()).bool(PRESERVE_CLIPBOARD, false));
+        assert!(settings.set_built(vec![(&profiles, local)]).is_err());
+        settings.set_bool(APP_FORMATTING, false).unwrap();
+        // A list the file did not hold was the stand-in's, so it may change.
+        settings
+            .set_built(vec![(TERMINAL_APPS, serde_json::json!(["kitty"]))])
+            .unwrap();
+
+        let again = Settings::load_from(path);
+        let ids: Vec<&str> = again
+            .value(&profiles)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|profile| profile["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["a", "b", "c"]);
+        assert!(again.bool(PRESERVE_CLIPBOARD, false));
+        assert!(!again.bool(APP_FORMATTING, true));
+        assert_eq!(again.strings(TERMINAL_APPS), ["kitty"]);
+    }
+
+    #[test]
     fn a_set_aside_file_leaves_stand_ins_until_set() {
         let folder = Folder::new("stand-in");
         let path = folder.0.join("settings.json");
@@ -1080,7 +1216,17 @@ mod tests {
             .unwrap();
         assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
 
-        std::fs::write(&path, "{}").unwrap();
+        // At the next start the file lacks the key, while the one set aside
+        // may still hold it.
+        std::fs::write(&path, r#"{"preserveClipboard": true}"#).unwrap();
+        let settings = Settings::load_from(path.clone());
+        assert!(settings.problem().is_none());
+        assert!(settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
+        assert!(!settings.stands_in(PRESERVE_CLIPBOARD));
+
+        for aside in folder.asides() {
+            std::fs::remove_file(aside).unwrap();
+        }
         let settings = Settings::load_from(path);
         assert!(!settings.stands_in(DICTATION_RECOVERY_RETENTION_DAYS));
     }
