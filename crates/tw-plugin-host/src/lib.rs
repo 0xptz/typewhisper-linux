@@ -117,10 +117,18 @@ pub struct SkippedPlugin {
     pub id: Option<String>,
     pub name: Option<String>,
     pub version: Option<String>,
+    /// As far as the manifest says; empty when it names none or cannot be read.
+    pub categories: Vec<String>,
     pub reason: SkipReason,
 }
 
 impl SkippedPlugin {
+    /// Whether it may be a speech engine: its manifest says so, or says
+    /// nothing readable about what it does.
+    pub fn may_transcribe(&self) -> bool {
+        self.categories.is_empty() || self.categories.iter().any(|c| c == "transcription")
+    }
+
     /// The plugin's name, or its folder's when the manifest names none.
     pub fn title(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
@@ -288,6 +296,14 @@ fn check(dir: &Path, is_system: bool, host_version: &str, arch: &str) -> Checked
             id: text("id"),
             name: text("name"),
             version: text("version"),
+            categories: value
+                .and_then(|v| v.get("categories"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
             reason,
         })
     };
@@ -1096,11 +1112,26 @@ mod tests {
         );
         assert_eq!(shown[1].title(), "broken");
         assert!(matches!(shown[1].reason, SkipReason::InvalidManifest(_)));
+        // A speech engine, and a manifest that says nothing readable.
+        assert!(shown[0].may_transcribe() && shown[1].may_transcribe());
         let line = shown[0].to_string();
         assert!(
             line.contains("com.typewhisper.example") && line.contains("3.0"),
             "{line}"
         );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_plugin_of_another_kind_that_cannot_run_is_no_engine() {
+        let root = temp_root("categories");
+        let changes = json!({"minHostVersion": "99.0", "categories": ["llm"]});
+        write_changed(&root, "a", "1.0.0", changes);
+        let found = discover(&[(root.clone(), false)], HOST);
+        let shown = found.cannot_run();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].categories, ["llm"]);
+        assert!(!shown[0].may_transcribe());
         let _ = std::fs::remove_dir_all(root);
     }
 

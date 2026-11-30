@@ -3169,8 +3169,10 @@ async fn find_engines(app: &App) -> Result<Found, String> {
     for skipped in &found.skipped {
         eprintln!("typewhisper: skipping the plugin in {skipped}");
     }
-    let cannot_run: Vec<(String, String)> = found
-        .cannot_run()
+    let cannot_run = found.cannot_run();
+    // Only a speech engine that cannot run explains why there is none.
+    let engine_cannot_run = cannot_run.iter().any(|skipped| skipped.may_transcribe());
+    let cannot_run: Vec<(String, String)> = cannot_run
         .into_iter()
         .map(|skipped| (skipped.title(), skip_reason(&skipped.reason)))
         .collect();
@@ -3182,11 +3184,11 @@ async fn find_engines(app: &App) -> Result<Found, String> {
     app.state.borrow_mut().plugins = listed;
     let engines = engines(plugins);
     if engines.is_empty() {
-        // Installing one again would not help.
-        return Err(if cannot_run.is_empty() {
-            missing_plugin()
-        } else {
+        // Installing it again would not help.
+        return Err(if engine_cannot_run {
             tr("An installed plugin cannot run. See Discover Plugins.")
+        } else {
+            missing_plugin()
         });
     }
     let saved = app.settings.borrow().string(settings::SELECTED_ENGINE);

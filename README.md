@@ -203,7 +203,9 @@ highest version runs, and on a tie a system copy, so a newer copy that
 cannot run never hides an older one that can. Every copy passed over is
 logged; a plugin with no copy that runs, and a broken manifest outside the
 system folders, are listed under Plugins That Cannot Run on Discover
-Plugins, with the reason.
+Plugins, with the reason. When no speech engine runs, the app points there
+only if one of those plugins is a speech engine, or has a manifest that does
+not say what it is; otherwise it asks for a speech engine to be installed.
 
 Each plugin runs in a process group of its own. A plugin that does not answer
 in time, or that is still running a moment after the app asked it to shut
