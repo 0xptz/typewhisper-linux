@@ -561,7 +561,9 @@ impl Limit {
 
 /// A running plugin. Calls block, so use it from a worker thread.
 pub struct PluginProcess {
-    child: Arc<Mutex<Child>>,
+    /// `None` once the plugin is reaped, so that the watchdog, which may be
+    /// waiting for the lock then, finds nothing to kill.
+    child: Arc<Mutex<Option<Child>>>,
     input: BufWriter<ChildStdin>,
     output: BufReader<ChildStdout>,
     next_id: u64,
@@ -608,7 +610,7 @@ impl PluginProcess {
             .spawn()?;
         let input = BufWriter::new(child.stdin.take().expect("piped stdin"));
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let child = Arc::new(Mutex::new(child));
+        let child = Arc::new(Mutex::new(Some(child)));
         let watchdog = Watchdog::start(Arc::clone(&child))?;
         let mut process = Self {
             child,
@@ -809,8 +811,12 @@ impl Drop for PluginProcess {
         );
         // Give the plugin a moment to exit on its own, then make sure it and
         // any helper it started are gone. The plugin is only reaped at the
-        // end, so its ID cannot be reused while the group is signalled.
-        let mut child = lock(&self.child);
+        // end, so its ID cannot be reused while the group is signalled. It
+        // is taken out first: the watchdog may fire during the wait and then
+        // wait for the lock, and must not signal the group once it is reaped.
+        let Some(mut child) = lock(&self.child).take() else {
+            return;
+        };
         for _ in 0..20 {
             if has_exited(&child) {
                 break;
@@ -838,7 +844,8 @@ fn has_exited(child: &Child) -> bool {
 /// would not return.
 ///
 /// Call it only before the plugin is reaped: until then its ID, which is the
-/// group's ID, cannot belong to anything else.
+/// group's ID, cannot belong to anything else. Whoever reaps it takes it out of
+/// [`PluginProcess::child`] first.
 fn kill_group(child: &mut Child) {
     let group = Pid::from_child(child);
     // Signalling group 1 would signal every process the user owns.
@@ -871,7 +878,7 @@ struct WatchState {
 }
 
 impl Watchdog {
-    fn start(child: Arc<Mutex<Child>>) -> io::Result<Self> {
+    fn start(child: Arc<Mutex<Option<Child>>>) -> io::Result<Self> {
         let shared = Arc::new(Shared::default());
         let thread = std::thread::Builder::new()
             .name("plugin-watchdog".into())
@@ -910,7 +917,7 @@ impl Drop for Watchdog {
     }
 }
 
-fn watch(shared: &Shared, child: &Mutex<Child>) {
+fn watch(shared: &Shared, child: &Mutex<Option<Child>>) {
     let mut state = lock(&shared.state);
     while !state.stop {
         let Some(deadline) = state.deadline else {
@@ -933,8 +940,11 @@ fn watch(shared: &Shared, child: &Mutex<Child>) {
         state.fired = true;
         drop(state);
         // The pipes close once every process that holds them is gone, so the
-        // blocked read or write returns.
-        kill_group(&mut lock(child));
+        // blocked read or write returns. A plugin that is reaped already is
+        // gone, and its ID may be another's.
+        if let Some(child) = lock(child).as_mut() {
+            kill_group(child);
+        }
         state = lock(&shared.state);
     }
 }
@@ -1255,7 +1265,9 @@ mod tests {
 
     fn killed(process: &PluginProcess) -> bool {
         use std::os::unix::process::ExitStatusExt;
-        lock(&process.child).wait().unwrap().signal() == Some(9)
+        // Taken out, so that dropping the process does not signal its group.
+        let child = lock(&process.child).take();
+        child.unwrap().wait().unwrap().signal() == Some(9)
     }
 
     #[test]
@@ -1294,7 +1306,7 @@ mod tests {
 
         let transcribed = process.transcribe(&[0.0; 16_000], None).unwrap();
         assert_eq!(transcribed["text"], "hello");
-        assert!(lock(&process.child).try_wait().unwrap().is_none());
+        assert!(!has_exited(lock(&process.child).as_ref().unwrap()));
         drop(process);
         let _ = std::fs::remove_dir_all(root);
     }
