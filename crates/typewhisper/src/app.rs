@@ -72,6 +72,7 @@ use crate::silence::{self, Detector};
 use crate::sounds::Event as SoundEvent;
 use crate::status_menu::{Action, Activity, Choice, LanguageChoice, Menu, MenuState, Status};
 use crate::terminals::{self, TerminalApps};
+use crate::timing::DictationTiming;
 use crate::tray::{self, Tray};
 use crate::window::{self, SettingsWindow};
 
@@ -3810,7 +3811,12 @@ async fn load_model(
     })
     .await
     .unwrap_or(Err(CallError::Lost))
-    .map(drop)
+    .map(|result| {
+        // Numbers only, as the dictations' timing line.
+        if let Some(load) = result["loadMs"].as_u64() {
+            eprintln!("typewhisper: model load timing: load={load}");
+        }
+    })
 }
 
 /// Downloads the model and hands the setup the progress as it comes.
@@ -4086,7 +4092,9 @@ fn stop_recording(app: Rc<App>) {
             tr("Transcribing…")
         },
     );
+    let stopped = Instant::now();
     glib::spawn_future_local(async move {
+        let mut timing = DictationTiming::default();
         let heard = Heard::from_recording(recorder, aggressive).await;
         if heard.is_ok() {
             preroll::recorded(&app);
@@ -4096,11 +4104,13 @@ fn stop_recording(app: Rc<App>) {
         let (transcribed, plugin_id) = match heard {
             Ok(Ok(samples)) => {
                 let shown = Some((run, began));
-                transcribe_dictation(&app, samples, source, options, shown, loading).await
+                let timing = &mut timing;
+                transcribe_dictation(&app, samples, source, options, shown, loading, timing).await
             }
             Ok(Err(heard)) => (Ok(heard), None),
             Err(error) => (Err(error), None),
         };
+        timing.to_text = Some(stopped.elapsed());
         // A cancel already ended the dictation, also for the setup, but a
         // plugin that died in the dropped transcription is still replaced.
         if !app.state.borrow_mut().runs.finish(run) {
@@ -4150,6 +4160,7 @@ fn stop_recording(app: Rc<App>) {
             // The setup starts a new process, which loads the model again.
             Err(CallError::Lost) => Err(tr("The speech model stopped. Starting it again…")),
         };
+        eprintln!("typewhisper: {}", timing.line(stopped.elapsed()));
         app.state.borrow_mut().busy = false;
         app.set_phase(Phase::Idle);
         // Whichever way the dictation ended, what was asked of the setup
@@ -4227,7 +4238,8 @@ impl Heard {
 
 /// Transcribes a dictation's samples, once the plugin has its model; `shown_for`
 /// and `shown` are as for `plugin_for_dictation`. Also returns the ID of the
-/// plugin they went to.
+/// plugin they went to. Notes the wait for the model and the engine's numbers
+/// in `timing`.
 async fn transcribe_dictation(
     app: &Rc<App>,
     samples: Vec<f32>,
@@ -4235,22 +4247,28 @@ async fn transcribe_dictation(
     options: TranscriptionOptions,
     shown_for: Option<(u64, Instant)>,
     shown: bool,
+    timing: &mut DictationTiming,
 ) -> (Result<Heard, CallError>, Option<u64>) {
+    let waited = Instant::now();
     let (plugin, id) = match plugin_for_dictation(app, shown_for, shown).await {
         Ok(found) => found,
         Err(error) => return (Err(error), None),
     };
-    let transcribed = gio::spawn_blocking(move || -> Result<Heard, CallError> {
+    timing.model_wait = Some(waited.elapsed());
+    let transcribed = gio::spawn_blocking(move || -> Result<(Heard, Value), CallError> {
         let mut process = plugin.lock().map_err(|_| CallError::Lost)?;
         let result = process
             .transcribe_with(&samples, &options)
             .map_err(|e| CallError::from_plugin(e, &source))?;
-        Ok(Heard::Text(
-            result["text"].as_str().unwrap_or_default().to_owned(),
-        ))
+        let text = result["text"].as_str().unwrap_or_default().to_owned();
+        Ok((Heard::Text(text), result))
     })
     .await
     .unwrap_or(Err(CallError::Lost));
+    let transcribed = transcribed.map(|(heard, result)| {
+        timing.engine(&result);
+        heard
+    });
     (transcribed, Some(id))
 }
 
