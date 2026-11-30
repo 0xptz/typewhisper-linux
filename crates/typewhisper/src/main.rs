@@ -32,7 +32,9 @@ use adw::prelude::*;
 pub const APP_ID: &str = "com.typewhisper.TypeWhisper";
 
 fn main() -> gtk::glib::ExitCode {
-    let settings = tw_platform::settings::Settings::load();
+    // Only a look: this may be a second start that just activates the
+    // running app, which alone moves a broken settings file aside.
+    let settings = tw_platform::settings::Settings::peek();
     let language = settings.string(tw_platform::settings::PREFERRED_APP_LANGUAGE);
     // The app sets the locale itself, so that a chosen language also shows
     // where the system's locale has no translations.

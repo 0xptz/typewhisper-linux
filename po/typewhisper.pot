@@ -155,6 +155,16 @@ msgstr ""
 msgid "This combination is reserved."
 msgstr ""
 
+#. Leave {error} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "There is no folder for the settings file: {error}"
+msgstr ""
+
+#. Leave {error} and {file} as it is.
+#: crates/tw-platform/src/settings.rs
+msgid "{file} could not be read ({error}), so it is not replaced."
+msgstr ""
+
 #: crates/tw-platform/src/shortcuts.rs crates/typewhisper/src/app.rs
 msgid "Cancelled"
 msgstr ""
@@ -413,6 +423,16 @@ msgstr ""
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app.rs
 msgid "The keyring could not be read: {error}"
+msgstr ""
+
+#. Leave {file} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings."
+msgstr ""
+
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app.rs
+msgid "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read."
 msgstr ""
 
 #. Leave {keys} as it is.

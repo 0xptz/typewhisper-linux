@@ -2,7 +2,7 @@
 //! page and the page it selects. A page without content yet says that it comes
 //! later; once a page module exists, its page takes the placeholder's place.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -391,18 +391,30 @@ impl SettingsWindow {
     /// A toast whose text wraps to more lines, for a notice that must be
     /// read in full, such as where to change a setting. It stays 10 seconds.
     pub fn toast_long(&self, text: &str) {
-        let title = gtk::Label::builder()
-            .label(text)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .css_classes(["heading"])
-            .build();
-        self.toasts.add_toast(
-            adw::Toast::builder()
-                .custom_title(&title)
-                .timeout(10)
-                .build(),
-        );
+        self.toasts.add_toast(wrapping_toast(text, 10));
+    }
+
+    /// A toast like [`toast_long`](Self::toast_long) that stays until the
+    /// user closes it, added when the window is first shown, so that it is
+    /// seen even when the app started in the background.
+    pub fn notice_when_shown(&self, text: String) {
+        if self.window.is_mapped() {
+            self.toasts.add_toast(wrapping_toast(&text, 0));
+            return;
+        }
+        let handler = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
+        let toasts = self.toasts.clone();
+        let id = self.window.connect_map(glib::clone!(
+            #[strong]
+            handler,
+            move |window| {
+                toasts.add_toast(wrapping_toast(&text, 0));
+                if let Some(id) = handler.take() {
+                    window.disconnect(id);
+                }
+            }
+        ));
+        handler.set(Some(id));
     }
 
     /// A toast with a button that runs the action `action`, such as
@@ -419,6 +431,21 @@ impl SettingsWindow {
                 .build(),
         );
     }
+}
+
+/// A toast whose text wraps, shown for `timeout` seconds, or until closed
+/// for 0.
+fn wrapping_toast(text: &str, timeout: u32) -> adw::Toast {
+    let title = gtk::Label::builder()
+        .label(text)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .css_classes(["heading"])
+        .build();
+    adw::Toast::builder()
+        .custom_title(&title)
+        .timeout(timeout)
+        .build()
 }
 
 /// A page that has no content yet.

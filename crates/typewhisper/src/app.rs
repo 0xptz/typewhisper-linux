@@ -24,7 +24,7 @@ use tw_platform::audio::{LevelMeter, Recorder, SAMPLE_RATE};
 use tw_platform::i18n::{n_, tr, tr_with};
 use tw_platform::insert::{KeyInput, Paste, PasteKeys, TextInserter};
 use tw_platform::secrets::{SecretError, SecretStore};
-use tw_platform::settings::{self, Settings};
+use tw_platform::settings::{self, LoadProblem, Settings};
 use tw_platform::shortcuts::{
     self as shortcuts, BindError, Command, KeyProblem, PressInterpreter, ShortcutEvent,
     ShortcutSession, Signal,
@@ -362,6 +362,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     let (setup_inputs, inputs) = async_channel::unbounded();
     let (tray_events, tray_inputs) = async_channel::unbounded();
     let settings = Settings::load();
+    let settings_notice = settings.problem().map(settings_notice);
     // In an X11 session the user records the keys, which are settings.
     let triggers = shortcuts::records_keys()
         .then(|| hotkeys::triggers_from_value(settings.value(settings::X11_HOTKEY_TRIGGERS)));
@@ -399,6 +400,9 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         preroll: RefCell::default(),
         feedback: RefCell::new(feedback::Feedback::new()),
     });
+    if let Some(text) = settings_notice {
+        app.ui.window.notice_when_shown(text);
+    }
     start_recovery(&app);
     app.refresh_model();
     app.refresh_typing_row();
@@ -2461,6 +2465,20 @@ fn read_api_key(app: &Rc<App>, engine: &str) {
             }
         }
     ));
+}
+
+/// What the user is told when the settings file was not used at the start.
+fn settings_notice(problem: &LoadProblem) -> String {
+    match problem {
+        LoadProblem::SetAside { aside, .. } => tr_with(
+            "Your settings file could not be read and was set aside as {file}. TypeWhisper started with the default settings.",
+            &[("file", &aside.display().to_string())],
+        ),
+        LoadProblem::Unreadable { reason } => tr_with(
+            "Your settings file could not be read ({error}). TypeWhisper uses the default settings and saves no changes until the file can be read.",
+            &[("error", reason)],
+        ),
+    }
 }
 
 /// Where the app remembers the hotkeys of an X11 session (`x11`) or of the
