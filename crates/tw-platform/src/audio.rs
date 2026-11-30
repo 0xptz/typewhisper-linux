@@ -671,6 +671,12 @@ impl Recorder {
         self.meter.clone()
     }
 
+    /// Why the stream ended, once it has failed. The recording has ended
+    /// with it, and [`Recorder::stop`] reports the same error.
+    pub fn failure(&self) -> Option<String> {
+        self.capture.failure()
+    }
+
     /// Stops after the current chunk plus a short tail and returns everything
     /// recorded. An open microphone it took over goes back to the pre-roll.
     pub fn stop(mut self) -> Result<Recorded, String> {
@@ -1101,6 +1107,33 @@ mod tests {
         });
         assert!(recorder.stop_within(Duration::from_secs(5)).is_some());
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn a_recorder_tells_that_its_stream_failed() {
+        // A stream of its own.
+        let (take, done, meter) =
+            Take::new(Vec::new(), SharedGain::default(), Box::new(|_: &[f32]| {}));
+        let capture = Capture::new(0, Holder::Take(Box::new(take)), false);
+        let recorder = Recorder {
+            capture: Arc::clone(&capture),
+            meter,
+            done: Some(done),
+        };
+        assert_eq!(recorder.failure(), None);
+        capture.fail("gone".into());
+        assert_eq!(recorder.failure().as_deref(), Some("gone"));
+        assert_eq!(recorder.stop().unwrap_err(), "gone");
+        // The open microphone it took over.
+        let capture = open_capture();
+        capture.deliver(&[0.0; CHUNK_SAMPLES]);
+        let Ok(recorder) = capture.claim(SharedGain::default(), |_: &[f32]| {}) else {
+            panic!("the open stream is fresh");
+        };
+        assert_eq!(recorder.failure(), None);
+        capture.fail("gone".into());
+        assert_eq!(recorder.failure().as_deref(), Some("gone"));
+        assert_eq!(result(recorder).unwrap_err(), "gone");
     }
 
     #[test]

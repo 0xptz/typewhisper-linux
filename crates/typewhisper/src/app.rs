@@ -4639,14 +4639,29 @@ fn silence_phase(app: &Rc<App>, run: u64, phase: silence::Phase) {
     }
 }
 
-/// Passes the input level to the indicator while the recording runs.
+/// Passes the input level to the indicator while the recording runs, and
+/// ends a recording whose microphone failed.
 fn report_levels(app: &Rc<App>, meter: LevelMeter) {
     let app = Rc::downgrade(app);
     glib::timeout_add_local(LEVEL_INTERVAL, move || {
         let Some(app) = app.upgrade() else {
             return glib::ControlFlow::Break;
         };
-        if app.state.borrow().phase != Phase::Recording {
+        let failed = {
+            let state = app.state.borrow();
+            if state.phase != Phase::Recording {
+                return glib::ControlFlow::Break;
+            }
+            state
+                .recorder
+                .as_ref()
+                .is_some_and(|r| r.recorder.failure().is_some())
+        };
+        if failed {
+            // The same stop as the user's, which shows the error and keeps
+            // the recovery recording: the next press starts anew.
+            app.state.borrow_mut().interpreter.reset();
+            stop_recording(app, false);
             return glib::ControlFlow::Break;
         }
         app.level(meter.level());
