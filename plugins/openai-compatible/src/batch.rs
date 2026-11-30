@@ -16,9 +16,11 @@ use crate::http;
 pub const SAMPLE_RATE: u32 = openai::SAMPLE_RATE;
 
 /// Time for a request besides the length of its audio, so that the plugin gives
-/// up before the host's watchdog does: the host allows 30 seconds plus the
-/// length of the audio.
+/// up before the host's watchdog does: the host allows
+/// [`tw_plugin_protocol::DEFAULT_TRANSCRIPTION_BASE`] plus the length of the audio.
 pub const REQUEST_TIME: Duration = Duration::from_secs(25);
+const _: () =
+    assert!(REQUEST_TIME.as_secs() < tw_plugin_protocol::DEFAULT_TRANSCRIPTION_BASE.as_secs());
 
 /// No fixed upload limit: servers differ, and the RIFF header holds 4 GB.
 const MAXIMUM_UPLOAD_BYTES: usize = u32::MAX as usize;

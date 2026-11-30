@@ -213,6 +213,14 @@ plugin that leaves its group with `setsid` is not. Pressing Ctrl+C in the
 terminal that started the app no longer reaches the plugins directly; they
 end when the app quits and their input closes.
 
+A transcription may take 30 seconds plus the length of its audio before the
+app stops the plugin; a local engine such as Whisper may ask for more. The
+cloud plugins give up earlier, so that they report a slow server in their
+own words: a batch request after 25 seconds plus the audio, and a Realtime
+session after 12 seconds to open, counted from the name lookup to the
+server's acknowledgement, and 10 seconds plus the audio for the final
+transcript.
+
 A plugin that needs settings, such as the API key of a cloud service, gets them
 from the app over the same connection and stores nothing itself. The app keeps
 the keys in the desktop's keyring: GNOME Keyring or KWallet through the Secret

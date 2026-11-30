@@ -64,6 +64,13 @@ use serde_json::{Map, Value};
 /// Version of this protocol. Host and plugin compare it in `initialize`.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The time the host gives a transcription, from `transcription.begin` to
+/// the answer to `transcription.end`, besides the length of its audio, unless
+/// the plugin asks for more with `transcriptionTimeout` in `initialize`. The
+/// host stops a plugin that takes longer, so a plugin that waits on a server
+/// gives up before, to report the failure itself.
+pub const DEFAULT_TRANSCRIPTION_BASE: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// The capability of a plugin that takes [`SETTINGS_UPDATE`].
 pub const CAPABILITY_SETTINGS: &str = "settings";
 

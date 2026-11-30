@@ -34,8 +34,9 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde_json::{Value, json};
 use tw_plugin_protocol::{
-    CAPABILITY_SETTINGS, Frame, Manifest, PROTOCOL_VERSION, PluginSettings, SETTINGS_UPDATE,
-    SpokenLanguages, TranscriptionOptions, is_valid_plugin_id, read_frame, write_frame,
+    CAPABILITY_SETTINGS, DEFAULT_TRANSCRIPTION_BASE, Frame, Manifest, PROTOCOL_VERSION,
+    PluginSettings, SETTINGS_UPDATE, SpokenLanguages, TranscriptionOptions, is_valid_plugin_id,
+    read_frame, write_frame,
 };
 
 /// Mount point of the `com.typewhisper.TypeWhisper.Plugin` extension point.
@@ -489,7 +490,7 @@ impl Limits {
         download_silence: Duration::from_secs(600),
         // Parakeet decodes 20 to 30 times faster than real time; real time plus 30 s
         // also covers a CPU many times slower and a cold first call.
-        transcribe_base: Duration::from_secs(30),
+        transcribe_base: DEFAULT_TRANSCRIPTION_BASE,
         transcribe_per_audio: 1,
     };
 
