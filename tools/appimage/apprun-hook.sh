@@ -28,23 +28,27 @@ typewhisper_desktop_integration() {
   s=${s//'$'/"$bs\$"}
   s=${s//"$bs"/"$bs$bs"}
   s=${s//%/%%}
-  local exec_line="Exec=\"$s\"" line
-  mkdir -p "${file%/*}" 2>/dev/null || return 0
-  {
-    while IFS= read -r line; do
-      [[ $line == Exec=* ]] && line=$exec_line
-      [[ $line == TryExec=* ]] && continue
-      printf '%s\n' "$line"
-    done < "$APPDIR/com.typewhisper.TypeWhisper.desktop"
-    printf 'X-TypeWhisper-AppImage=true\n'
-  } > "$file.tmp" 2>/dev/null || return 0
-  if cmp -s "$file.tmp" "$file"; then
-    rm -f "$file.tmp"
-  else
-    mv -f "$file.tmp" "$file"
-    install -Dm644 "$APPDIR/com.typewhisper.TypeWhisper.svg" \
-      "$data/icons/hicolor/scalable/apps/com.typewhisper.TypeWhisper.svg" 2>/dev/null
-  fi
+  local exec_line="Exec=\"$s\"" line content=""
+  # TryExec hides the entry once the AppImage is gone; a string value, so
+  # only backslashes are escaped.
+  local try_exec="TryExec=${APPIMAGE//"$bs"/"$bs$bs"}"
+  while IFS= read -r line; do
+    [[ $line == TryExec=* ]] && continue
+    if [[ $line == Exec=* ]]; then
+      content+="$try_exec"$'\n'
+      line=$exec_line
+    fi
+    content+="$line"$'\n'
+  done < "$APPDIR/com.typewhisper.TypeWhisper.desktop"
+  content+='X-TypeWhisper-AppImage=true'$'\n'
+  # Written only when it changed, so a start leaves the folder alone.
+  [[ -f $file && $(< "$file") == "${content%$'\n'}" ]] && return 0
+  mkdir -p "${file%/*}" || return 0
+  printf '%s' "$content" > "$file.tmp" && mv -f "$file.tmp" "$file" || return 0
+  install -Dm644 "$APPDIR/com.typewhisper.TypeWhisper.svg" \
+    "$data/icons/hicolor/scalable/apps/com.typewhisper.TypeWhisper.svg" 2>/dev/null
 }
-typewhisper_desktop_integration
+# AppRun runs with errexit; a folder that cannot be written must not keep the
+# app from starting.
+typewhisper_desktop_integration 2>/dev/null || true
 unset -f typewhisper_desktop_integration

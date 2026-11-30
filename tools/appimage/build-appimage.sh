@@ -105,19 +105,31 @@ install -Dm644 plugins/whisper-cpp/manifest.json "$whisper/manifest.json"
 install -Dm644 tools/appimage/apprun-hook.sh "$appdir/apprun-hooks/zz-typewhisper.sh"
 
 # linuxdeploy copies the libraries the programs need into the AppDir, and its
-# GTK plugin the GTK modules, schemas and loaders.
-linuxdeploy="$tools/linuxdeploy-$arch.AppImage"
+# GTK plugin the GTK modules, schemas and loaders. Both are pinned by version
+# and hash, as they run here.
+linuxdeploy_release=1-alpha-20251107-1
+gtk_plugin_commit=7a3fbc31a9e5075073ff8790f26effbac5f84453
+case "$arch" in
+  x86_64) linuxdeploy_sha256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d ;;
+  aarch64) linuxdeploy_sha256=620095110d693282b8ebeb244a95b5e911cf8f65f76c88b4b47d16ae6346fcff ;;
+esac
+gtk_plugin_sha256=b0f4cbc684a0103a9651f0955b635eaea0096b3a66c0f5a2c2aa337960375171
+# fetch <url> <sha256> <file>: downloads once, checks the hash every time.
+fetch() {
+  [[ -f $3 ]] || { curl -fL -o "$3.part" "$1" && mv "$3.part" "$3"; }
+  if [[ $(sha256sum "$3" | cut -d ' ' -f 1) != "$2" ]]; then
+    echo "$3 does not match its pinned hash" >&2
+    rm -f "$3"
+    exit 1
+  fi
+  chmod +x "$3"
+}
+linuxdeploy="$tools/linuxdeploy-$linuxdeploy_release-$arch.AppImage"
 gtk_plugin="$tools/linuxdeploy-plugin-gtk.sh"
-[[ -x $linuxdeploy ]] || {
-  curl -fL -o "$linuxdeploy.part" \
-    "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$arch.AppImage"
-  chmod +x "$linuxdeploy.part" && mv "$linuxdeploy.part" "$linuxdeploy"
-}
-[[ -x $gtk_plugin ]] || {
-  curl -fL -o "$gtk_plugin.part" \
-    https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/master/linuxdeploy-plugin-gtk.sh
-  chmod +x "$gtk_plugin.part" && mv "$gtk_plugin.part" "$gtk_plugin"
-}
+fetch "https://github.com/linuxdeploy/linuxdeploy/releases/download/$linuxdeploy_release/linuxdeploy-$arch.AppImage" \
+  "$linuxdeploy_sha256" "$linuxdeploy"
+fetch "https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/$gtk_plugin_commit/linuxdeploy-plugin-gtk.sh" \
+  "$gtk_plugin_sha256" "$gtk_plugin"
 
 executables=()
 for program in "$appdir"/usr/bin/*; do

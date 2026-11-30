@@ -15,8 +15,8 @@
 //! The calls block; [`unblock`] runs them off the main thread.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::{Connection, RequestConnection};
@@ -32,7 +32,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
 
 use crate::insert::PasteKeys;
-use crate::shortcuts::{Binding, NewBinding, RepeatFilter, Signal};
+use crate::shortcuts::{Binding, NewBinding, RepeatFilter, ShortcutEvent, Signal};
 
 const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
@@ -54,9 +54,18 @@ const NOT_CONTENT: &[&str] = &[
 
 /// Whether the app runs in an X11 session: an X display and no Wayland one.
 /// Inside Flatpak, `--socket=fallback-x11` gives the X display only there.
+/// GTK also finds a compositor at `$XDG_RUNTIME_DIR/wayland-0` without
+/// `WAYLAND_DISPLAY`, and the X display is then Xwayland's, so that socket
+/// rules X11 out too.
 pub fn is_session() -> bool {
-    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
-    set("DISPLAY") && !set("WAYLAND_DISPLAY")
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty());
+    let default_socket = var("XDG_RUNTIME_DIR")
+        .map(|dir| std::path::Path::new(&dir).join("wayland-0"))
+        .is_some_and(|socket| socket.exists());
+    var("DISPLAY").is_some()
+        && var("WAYLAND_DISPLAY").is_none()
+        && var("XDG_SESSION_TYPE").is_none_or(|t| t != "wayland")
+        && !default_socket
 }
 
 /// Runs the blocking `work` on a thread of its own and waits for it.
@@ -146,15 +155,29 @@ impl Keymap {
     }
 
     /// The keycode that types `keysym`, preferring one that types it without
-    /// Shift or another level.
+    /// Shift or another level. A Latin letter that the layout lacks, as a
+    /// Cyrillic or Greek one does, is the key in its place on a US keyboard,
+    /// which apps take for the letter in shortcuts.
     fn keycode(&self, keysym: u32) -> Option<u8> {
-        (0..self.per_keycode).find_map(|level| {
-            self.keysyms
-                .chunks(self.per_keycode)
-                .position(|syms| syms.get(level) == Some(&keysym))
-                .and_then(|index| u8::try_from(usize::from(self.first) + index).ok())
-        })
+        (0..self.per_keycode)
+            .find_map(|level| {
+                self.keysyms
+                    .chunks(self.per_keycode)
+                    .position(|syms| syms.get(level) == Some(&keysym))
+                    .and_then(|index| u8::try_from(usize::from(self.first) + index).ok())
+            })
+            .or_else(|| us_letter_keycode(keysym))
     }
+}
+
+/// The X keycode of a letter key on a US keyboard (evdev code + 8).
+fn us_letter_keycode(keysym: u32) -> Option<u8> {
+    const ROWS: [(&str, u8); 3] = [("qwertyuiop", 24), ("asdfghjkl", 38), ("zxcvbnm", 52)];
+    let letter = char::from_u32(keysym)?.to_ascii_lowercase();
+    ROWS.iter().find_map(|(row, first)| {
+        let index = row.find(letter)?;
+        Some(first + u8::try_from(index).ok()?)
+    })
 }
 
 /// Presses the paste keys in the focused window through XTEST.
@@ -183,14 +206,20 @@ pub fn press_paste(keys: PasteKeys) -> Result<(), String> {
         std::thread::sleep(KEY_GAP);
         Ok(())
     };
-    for &keycode in &held {
+    let mut down = Vec::new();
+    let pressed = held.iter().chain([&v]).try_for_each(|&keycode| {
         fake(xproto::KEY_PRESS_EVENT, keycode)?;
-    }
-    fake(xproto::KEY_PRESS_EVENT, v)?;
-    fake(xproto::KEY_RELEASE_EVENT, v)?;
-    for &keycode in held.iter().rev() {
-        fake(xproto::KEY_RELEASE_EVENT, keycode)?;
-    }
+        down.push(keycode);
+        Ok::<(), String>(())
+    });
+    // Every key that went down goes up again, also after an error, so that
+    // no Ctrl or Shift stays held for the user.
+    let released = down
+        .iter()
+        .rev()
+        .map(|&keycode| fake(xproto::KEY_RELEASE_EVENT, keycode))
+        .fold(Ok(()), Result::and);
+    pressed.and(released)?;
     // A round trip, so the server has handled the keys before the caller goes on.
     connection
         .get_input_focus()
@@ -298,38 +327,52 @@ struct Server {
     window: Window,
     atoms: Atoms,
     offer: Mutex<Offer>,
-    /// The content requests answered, to tell whether a paste fetched the text.
+    /// The content requests answered for the app in front, to tell whether a
+    /// paste fetched the text.
     served: AtomicU64,
+    /// The client of the focused window, by the base of its resource IDs, whose
+    /// requests count as `served`; 0 counts every requestor.
+    focus_client: AtomicU32,
     /// The time of the last change to the server's window, for timestamps.
     time: Mutex<(u64, u32)>,
     time_changed: Condvar,
 }
 
-static SERVER: OnceLock<Result<Arc<Server>, String>> = OnceLock::new();
+/// The running server. A server whose connection broke is replaced on the
+/// next use, and a failed start is tried again then.
+static SERVER: Mutex<Option<Arc<Server>>> = Mutex::new(None);
 
 fn server() -> Result<Arc<Server>, String> {
-    SERVER
-        .get_or_init(|| {
-            let (connection, root) = connect()?;
-            let window = hidden_window(&connection, root)?;
-            let atoms = Atoms::intern(&connection)?;
-            let server = Arc::new(Server {
-                connection,
-                window,
-                atoms,
-                offer: Mutex::default(),
-                served: AtomicU64::new(0),
-                time: Mutex::default(),
-                time_changed: Condvar::new(),
-            });
-            let serving = Arc::clone(&server);
-            std::thread::Builder::new()
-                .name("x11-clipboard".into())
-                .spawn(move || serving.serve())
-                .map_err(failed)?;
-            Ok(server)
+    let mut current = lock(&SERVER);
+    if let Some(server) = current.as_ref() {
+        return Ok(Arc::clone(server));
+    }
+    let (connection, root) = connect()?;
+    let window = hidden_window(&connection, root)?;
+    let atoms = Atoms::intern(&connection)?;
+    let server = Arc::new(Server {
+        connection,
+        window,
+        atoms,
+        offer: Mutex::default(),
+        served: AtomicU64::new(0),
+        focus_client: AtomicU32::new(0),
+        time: Mutex::default(),
+        time_changed: Condvar::new(),
+    });
+    let serving = Arc::clone(&server);
+    std::thread::Builder::new()
+        .name("x11-clipboard".into())
+        .spawn(move || {
+            serving.serve();
+            let mut current = lock(&SERVER);
+            if current.as_ref().is_some_and(|s| Arc::ptr_eq(s, &serving)) {
+                *current = None;
+            }
         })
-        .clone()
+        .map_err(failed)?;
+    *current = Some(Arc::clone(&server));
+    Ok(server)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -345,8 +388,11 @@ impl Server {
                 }
                 Event::SelectionClear(clear) if clear.selection == self.atoms.clipboard => {
                     let mut offer = lock(&self.offer);
-                    offer.items.clear();
-                    offer.since = 0;
+                    // A clear from before the app took the clipboard again is old news.
+                    if clear.time == CURRENT_TIME || clear.time >= offer.since {
+                        offer.items.clear();
+                        offer.since = 0;
+                    }
                 }
                 Event::PropertyNotify(change) if change.window == self.window => {
                     let mut time = lock(&self.time);
@@ -383,11 +429,18 @@ impl Server {
         Ok(time.1)
     }
 
-    /// Takes the clipboard with `items` on offer. Returns the offer's number.
-    fn take(&self, items: Vec<Item>) -> Result<u64, String> {
+    /// Takes the clipboard with `items` on offer, but with `replacing` only
+    /// while the offer of that number still stands. Returns the new offer's
+    /// number, or `None` when another app took the clipboard meanwhile.
+    fn take(&self, items: Vec<Item>, replacing: Option<u64>) -> Result<Option<u64>, String> {
         let time = self.now()?;
         let generation = {
             let mut offer = lock(&self.offer);
+            if let Some(replacing) = replacing
+                && (offer.generation != replacing || offer.since == 0)
+            {
+                return Ok(None);
+            }
             offer.items = items;
             offer.generation += 1;
             offer.since = time;
@@ -407,7 +460,7 @@ impl Server {
             lock(&self.offer).since = 0;
             return Err("another app keeps the clipboard".into());
         }
-        Ok(generation)
+        Ok(Some(generation))
     }
 
     /// Whether the offer numbered `generation` still stands.
@@ -479,7 +532,10 @@ impl Server {
                     &item.data,
                 )
                 .map_err(failed)?;
-            self.served.fetch_add(1, Ordering::AcqRel);
+            let focus = self.focus_client.load(Ordering::Acquire);
+            if focus == 0 || client(connection, request.requestor) == focus {
+                self.served.fetch_add(1, Ordering::AcqRel);
+            }
             Ok::<bool, String>(true)
         })()?;
         let notify = SelectionNotifyEvent {
@@ -499,6 +555,11 @@ impl Server {
     }
 }
 
+/// The client that created `window`: the base its resource IDs share.
+fn client(connection: &RustConnection, window: Window) -> u32 {
+    window & !connection.setup().resource_id_mask
+}
+
 /// The most bytes one request can carry, with room for the request header.
 fn max_property_bytes(connection: &RustConnection) -> usize {
     connection.maximum_request_bytes().saturating_sub(64)
@@ -509,7 +570,9 @@ fn max_property_bytes(connection: &RustConnection) -> usize {
 pub fn offer(text: &str) -> Result<u64, String> {
     let server = server()?;
     let items = text_items(&server, text);
-    server.take(items)
+    server
+        .take(items, None)?
+        .ok_or_else(|| "another app keeps the clipboard".into())
 }
 
 /// Whether the app still owns the clipboard with the offer numbered
@@ -518,21 +581,45 @@ pub fn still_offered(generation: u64) -> bool {
     server().is_ok_and(|server| server.holds(generation))
 }
 
-/// How many content requests the app has answered.
+/// How many content requests of the app in front the app has answered.
 pub fn served() -> u64 {
     server().map_or(0, |server| server.served.load(Ordering::Acquire))
+}
+
+/// Counts only the requests of the app that has the focus now, for a paste
+/// into it: a clipboard manager that fetches every new content would
+/// otherwise count as the paste. Returns [`served`] as it stands.
+pub fn watch_focus() -> u64 {
+    let Ok(server) = server() else {
+        return 0;
+    };
+    let focus = server
+        .connection
+        .get_input_focus()
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.focus)
+        // None and PointerRoot name no window.
+        .filter(|&focus| focus > 1)
+        .map_or(0, |focus| client(&server.connection, focus));
+    server.focus_client.store(focus, Ordering::Release);
+    server.served.load(Ordering::Acquire)
 }
 
 /// Puts `saved` back on the clipboard, or empties it when it held nothing,
 /// provided the offer numbered `generation` still stands.
 pub fn restore(saved: Snapshot, generation: u64) -> Result<(), String> {
     let server = server()?;
-    if !server.holds(generation) {
-        return Ok(());
-    }
+    server.focus_client.store(0, Ordering::Release);
     if saved.is_empty() {
         let time = server.now()?;
-        lock(&server.offer).since = 0;
+        {
+            let mut offer = lock(&server.offer);
+            if offer.generation != generation || offer.since == 0 {
+                return Ok(());
+            }
+            offer.since = 0;
+        }
         server
             .connection
             .set_selection_owner(NONE, server.atoms.clipboard, time)
@@ -540,7 +627,7 @@ pub fn restore(saved: Snapshot, generation: u64) -> Result<(), String> {
         server.connection.flush().map_err(failed)?;
         return Ok(());
     }
-    server.take(saved).map(drop)
+    server.take(saved, Some(generation)).map(drop)
 }
 
 /// Reads every type the clipboard holds, `None` when that is more than
@@ -719,6 +806,7 @@ struct Grab {
 /// The hotkeys' keys, grabbed on the root window. They stay taken until
 /// [`Grabs::close`] or until the value is dropped.
 pub struct Grabs {
+    session: u64,
     connection: Arc<RustConnection>,
     root: Window,
     window: Window,
@@ -771,6 +859,14 @@ impl Grabs {
                 .and_then(parse_trigger)
                 .and_then(|(modifiers, sym, shown)| Some((modifiers, keymap.keycode(sym)?, shown)));
             let mut description = String::new();
+            if parsed.is_none()
+                && let Some(trigger) = shortcut.trigger
+            {
+                eprintln!(
+                    "typewhisper: no key for {trigger} in this keyboard layout, {} gets no key",
+                    shortcut.id
+                );
+            }
             if let Some((modifiers, keycode, shown)) = parsed {
                 let mut grabbed = Vec::new();
                 let all = lock_variants().into_iter().all(|lock| {
@@ -817,12 +913,25 @@ impl Grabs {
         connection.flush().map_err(failed)?;
         let connection = Arc::new(connection);
         let (sender, receiver) = async_channel::unbounded();
+        let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+        lock(&BARE_KEYS).extend(
+            grabs
+                .iter()
+                .filter(|grab| u16::from(grab.modifiers) == 0)
+                .map(|grab| BareKey {
+                    session,
+                    keycode: grab.keycode,
+                    id: grab.id.clone(),
+                    signals: sender.clone(),
+                }),
+        );
         let listening = Arc::clone(&connection);
         std::thread::Builder::new()
             .name("x11-hotkeys".into())
-            .spawn(move || listen(&listening, window, &grabs, &sender))
+            .spawn(move || listen(&listening, session, window, &grabs, &sender))
             .map_err(failed)?;
         let this = Self {
+            session,
             connection,
             root,
             window,
@@ -843,6 +952,7 @@ impl Grabs {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        lock(&BARE_KEYS).retain(|key| key.session != self.session);
         for &(keycode, modifiers) in &self.grabs {
             let _ = self.connection.ungrab_key(keycode, self.root, modifiers);
         }
@@ -850,7 +960,11 @@ impl Grabs {
         let _ = self
             .connection
             .send_event(false, self.window, EventMask::NO_EVENT, wake);
-        let _ = self.connection.flush();
+        // A round trip, so the keys are free before a new session grabs them.
+        let _ = self
+            .connection
+            .get_input_focus()
+            .map(|cookie| cookie.reply());
     }
 }
 
@@ -860,9 +974,33 @@ impl Drop for Grabs {
     }
 }
 
+/// A key grabbed without modifiers, such as Esc, by session.
+struct BareKey {
+    session: u64,
+    keycode: u8,
+    id: String,
+    signals: async_channel::Sender<Signal>,
+}
+
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
+/// While a session's key is held, X sends that session every key, so Esc
+/// pressed during push-to-talk reaches the hotkeys' session, not the one that
+/// grabbed Esc. Sessions hand such keys on through this list.
+static BARE_KEYS: Mutex<Vec<BareKey>> = Mutex::new(Vec::new());
+
+/// Hands a key that another session grabbed without modifiers on to it.
+fn hand_on(session: u64, keycode: u8, event: ShortcutEvent) {
+    for key in lock(&BARE_KEYS).iter() {
+        if key.session != session && key.keycode == keycode {
+            let _ = key.signals.try_send(Signal::Key(key.id.clone(), event));
+        }
+    }
+}
+
 /// Reports the grabbed keys going down and up, until [`Grabs::close`].
 fn listen(
     connection: &RustConnection,
+    session: u64,
     window: Window,
     grabs: &[Grab],
     signals: &async_channel::Sender<Signal>,
@@ -874,28 +1012,35 @@ fn listen(
         let signal = match event {
             Event::KeyPress(press) => {
                 let state = u16::from(press.state) & !ignored & 0xff;
-                grabs
+                let grab = grabs
                     .iter()
-                    .find(|g| g.keycode == press.detail && u16::from(g.modifiers) == state)
-                    .and_then(|grab| {
-                        if !held.iter().any(|(k, _)| *k == grab.keycode) {
-                            held.push((grab.keycode, grab.id.clone()));
-                        }
-                        repeats
-                            .filter(&grab.id, true)
-                            .map(|event| Signal::Key(grab.id.clone(), event))
-                    })
+                    .find(|g| g.keycode == press.detail && u16::from(g.modifiers) == state);
+                if grab.is_none() {
+                    hand_on(session, press.detail, ShortcutEvent::Pressed);
+                }
+                grab.and_then(|grab| {
+                    if !held.iter().any(|(k, _)| *k == grab.keycode) {
+                        held.push((grab.keycode, grab.id.clone()));
+                    }
+                    repeats
+                        .filter(&grab.id, true)
+                        .map(|event| Signal::Key(grab.id.clone(), event))
+                })
             }
             // A release counts whatever modifiers went up first.
-            Event::KeyRelease(release) => held
-                .iter()
-                .position(|(keycode, _)| *keycode == release.detail)
-                .map(|index| held.remove(index).1)
-                .and_then(|id| {
+            Event::KeyRelease(release) => {
+                let index = held
+                    .iter()
+                    .position(|(keycode, _)| *keycode == release.detail);
+                if index.is_none() {
+                    hand_on(session, release.detail, ShortcutEvent::Released);
+                }
+                index.map(|index| held.remove(index).1).and_then(|id| {
                     repeats
                         .filter(&id, false)
                         .map(|event| Signal::Key(id, event))
-                }),
+                })
+            }
             Event::ClientMessage(message) if message.window == window => break,
             _ => None,
         };
@@ -1008,5 +1153,58 @@ mod tests {
         assert_eq!(next(), event(crate::shortcuts::ShortcutEvent::Pressed));
         assert_eq!(next(), event(crate::shortcuts::ShortcutEvent::Released));
         grabs.close();
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn esc_reaches_its_session_while_a_hotkey_is_held() {
+        let binding = |id: &str, trigger| NewBinding {
+            id: id.into(),
+            description: id.into(),
+            trigger: Some(trigger),
+        };
+        let (hotkey, _, _hotkey_signals) =
+            Grabs::bind(&[binding("hold", "CTRL+SHIFT+Pause")]).unwrap();
+        let (escape, bindings, escape_signals) = Grabs::bind(&[binding("esc", "Escape")]).unwrap();
+        assert_eq!(bindings[0].trigger_description, "Esc");
+        let (connection, root) = connect().unwrap();
+        let keymap = Keymap::read(&connection).unwrap();
+        let fake = |kind, keysym| {
+            let keycode = keymap.keycode(keysym).unwrap();
+            connection
+                .xtest_fake_input(kind, keycode, CURRENT_TIME, root, 0, 0, 0)
+                .unwrap();
+            connection.flush().unwrap();
+            std::thread::sleep(KEY_GAP);
+        };
+        let held = [XK_CONTROL_L, XK_SHIFT_L, 0xff13];
+        for keysym in held {
+            fake(xproto::KEY_PRESS_EVENT, keysym);
+        }
+        fake(xproto::KEY_PRESS_EVENT, 0xff1b);
+        fake(xproto::KEY_RELEASE_EVENT, 0xff1b);
+        for keysym in held.into_iter().rev() {
+            fake(xproto::KEY_RELEASE_EVENT, keysym);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            escape_signals.try_recv().ok(),
+            Some(Signal::Key("esc".into(), ShortcutEvent::Pressed))
+        );
+        hotkey.close();
+        escape.close();
+    }
+
+    #[test]
+    fn types_a_latin_letter_that_the_layout_lacks() {
+        // A Cyrillic layout: no Latin letters at all.
+        let keymap = Keymap {
+            first: 8,
+            per_keycode: 1,
+            keysyms: vec![0x6c6; 100],
+        };
+        assert_eq!(keymap.keycode(u32::from(b'v')), Some(55));
+        assert_eq!(keymap.keycode(u32::from(b'd')), Some(40));
+        assert_eq!(keymap.keycode(0xff1b), None);
     }
 }

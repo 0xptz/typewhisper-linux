@@ -48,15 +48,14 @@ pub fn config_dir() -> std::io::Result<PathBuf> {
 ///
 /// In an AppImage the program runs from a mount that is gone once it exits,
 /// so the AppImage file itself, which its runtime names in `$APPIMAGE`, is the
-/// program to start.
+/// program to start. Every program an AppImage starts inherits the variable,
+/// so it counts only while this program runs from that AppImage's mount,
+/// `$APPDIR`.
 pub fn executable() -> std::io::Result<PathBuf> {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from)
-        && appimage.is_absolute()
-        && appimage.is_file()
-    {
+    let program = std::env::current_exe()?;
+    if let Some(appimage) = appimage_of(&program) {
         return Ok(appimage);
     }
-    let program = std::env::current_exe()?;
     if program.exists() {
         return Ok(program);
     }
@@ -71,6 +70,25 @@ pub fn executable() -> std::io::Result<PathBuf> {
                 format!("{} is gone", program.display()),
             )
         })
+}
+
+/// The AppImage that `program` runs from, if any.
+fn appimage_of(program: &std::path::Path) -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).map(PathBuf::from);
+    appimage_for(program, var("APPIMAGE"), var("APPDIR"))
+}
+
+fn appimage_for(
+    program: &std::path::Path,
+    appimage: Option<PathBuf>,
+    appdir: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let (appimage, appdir) = (appimage?, appdir?);
+    (appimage.is_absolute()
+        && appimage.is_file()
+        && appdir.is_absolute()
+        && program.starts_with(&appdir))
+    .then_some(appimage)
 }
 
 /// The folder in the data folder that holds a folder for each plugin.
@@ -150,5 +168,29 @@ mod tests {
         std::fs::create_dir(&other).unwrap();
         assert_eq!(mode(&base), mode(&other));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn an_appimage_counts_only_for_the_program_in_it() {
+        use std::path::{Path, PathBuf};
+        let appimage = std::env::current_exe().unwrap();
+        let some = |p: &Path| Some(p.to_path_buf());
+        let mount = PathBuf::from("/tmp/.mount_TypeWhAbc");
+        let inside = mount.join("usr/bin/typewhisper");
+        assert_eq!(
+            super::appimage_for(&inside, some(&appimage), some(&mount)),
+            Some(appimage.clone())
+        );
+        // Inherited from an AppImage that started this program elsewhere.
+        let native = Path::new("/usr/bin/typewhisper");
+        assert_eq!(
+            super::appimage_for(native, some(&appimage), some(&mount)),
+            None
+        );
+        assert_eq!(super::appimage_for(&inside, some(&appimage), None), None);
+        assert_eq!(
+            super::appimage_for(&inside, some(Path::new("/gone")), some(&mount)),
+            None
+        );
     }
 }
