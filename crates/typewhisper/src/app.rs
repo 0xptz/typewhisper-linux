@@ -2008,6 +2008,11 @@ fn copy_last_transcription(app: &Rc<App>) {
 /// Pastes the last dictation into the focused app, the way a dictation's
 /// text goes in, while no dictation runs, as on macOS.
 fn paste_last_transcription(app: &Rc<App>) {
+    // The app quits as soon as the new one has started, which would cut the
+    // paste off.
+    if discover::restarting(app) {
+        return;
+    }
     let (text, inserter) = {
         let state = app.state.borrow();
         if state.phase != Phase::Idle || state.busy {
