@@ -68,6 +68,13 @@ the tool as `typewhisper` with completions for bash, zsh and fish; the Flatpak
 runs it as `flatpak run com.typewhisper.TypeWhisper <command>`.
 [docs/http-api.md](docs/http-api.md) describes both.
 
+X11 sessions, such as Cinnamon, MATE and XFCE, have neither the RemoteDesktop nor
+the GlobalShortcuts portal. There the app does without them: it puts the text on
+the clipboard itself, presses the paste keys through the XTEST extension and
+grabs its keys on the X server. Hybrid gets Ctrl+Alt+D and Esc cancels a running
+dictation; the other hotkeys have no key, as the desktop has no settings for
+them. A key that another app holds stays with that app.
+
 ## Layout
 
 | Path | Contents |
