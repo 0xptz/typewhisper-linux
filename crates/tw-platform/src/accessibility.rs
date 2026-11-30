@@ -109,9 +109,7 @@ impl FocusedField {
     /// Connects to the accessibility bus.
     pub async fn connect(session: &zbus::Connection) -> zbus::Result<Self> {
         let address = bus_address(session).await?;
-        let connection = zbus::connection::Builder::address(address.as_str())
-            .build()
-            .await?;
+        let connection = crate::bus::connect(&address).await?;
         Ok(Self { connection })
     }
 
