@@ -1,11 +1,12 @@
 """Test target: a GTK4 window with a focused text view that appends every change
-of its text to a log file, so probes can check what arrived."""
+of its text to a log file, so probes can check what arrived. Every start opens
+its own window, even with another one running."""
 import sys
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk  # noqa: E402
+from gi.repository import Gio, Gtk  # noqa: E402
 
 LOG = sys.argv[1]
 
@@ -27,6 +28,9 @@ def on_activate(app):
     view.grab_focus()
 
 
-app = Gtk.Application(application_id="com.typewhisper.Spike.Target")
+app = Gtk.Application(
+    application_id="com.typewhisper.Spike.Target",
+    flags=Gio.ApplicationFlags.NON_UNIQUE,
+)
 app.connect("activate", on_activate)
 app.run([])
