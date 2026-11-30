@@ -104,9 +104,10 @@ fn spoken_language(options: &Options) -> Option<&str> {
 }
 
 /// A refusal that names the format, as OpenAI's for `gpt-4o-mini-transcribe`:
-/// "response_format 'verbose_json' is not compatible with model …".
+/// "response_format 'verbose_json' is not compatible with model …". Servers
+/// built on FastAPI answer a value they do not accept with 422.
 fn refuses_verbose_json(status: u16, body: &str) -> bool {
-    status == 400 && body.contains("verbose_json")
+    matches!(status, 400 | 422) && body.contains("verbose_json")
 }
 
 /// Versioned and deployment-scoped servers (Azure) do not all offer
@@ -166,6 +167,9 @@ mod tests {
         assert!(refuses_verbose_json(400, openai));
         assert!(!refuses_verbose_json(400, r#"{"error":"unknown model"}"#));
         assert!(!refuses_verbose_json(500, openai));
+        let fastapi = r#"{"detail":[{"type":"enum","loc":["body","response_format"],"msg":"Input should be 'json' or 'text'","input":"verbose_json"}]}"#;
+        assert!(refuses_verbose_json(422, fastapi));
+        assert!(!refuses_verbose_json(422, r#"{"detail":"unknown model"}"#));
     }
 
     #[test]
