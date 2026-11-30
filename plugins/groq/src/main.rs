@@ -53,7 +53,7 @@ const MODELS: &[Model] = &[
 /// JSON-RPC error code of a failed transcription; `data.kind` says why.
 const TRANSCRIPTION_FAILED: i64 = -32020;
 
-type RpcError = (i64, String, Option<&'static str>);
+type RpcError = (i64, String, Option<ErrorData>);
 type RpcResult = Result<Value, RpcError>;
 
 struct Plugin {
@@ -167,7 +167,10 @@ impl Plugin {
                 (
                     TRANSCRIPTION_FAILED,
                     message.to_owned(),
-                    Some(e.kind.name()),
+                    Some(ErrorData {
+                        kind: e.kind.name().into(),
+                        detail: None,
+                    }),
                 )
             } else {
                 failure(e)
@@ -218,27 +221,31 @@ fn not_configured() -> RpcError {
     (
         TRANSCRIPTION_FAILED,
         "An API key is required for transcription.".into(),
-        Some(error_kind::NOT_CONFIGURED),
+        Some(ErrorData {
+            kind: error_kind::NOT_CONFIGURED.into(),
+            detail: None,
+        }),
     )
 }
 
-/// The service's error as a JSON-RPC error. The details go to the log; they
-/// never hold the key.
+/// The service's error as a JSON-RPC error, with Groq's own message as the
+/// detail. It also goes to the log; it never holds the key.
 fn failure(error: openai::Error) -> RpcError {
     eprintln!("Groq: {error}");
-    (TRANSCRIPTION_FAILED, error.message, Some(error.kind.name()))
+    let data = ErrorData {
+        kind: error.kind.name().into(),
+        detail: error.detail,
+    };
+    (TRANSCRIPTION_FAILED, error.message, Some(data))
 }
 
 fn reply(id: Value, result: RpcResult) -> Value {
     match result {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-        Err((code, message, kind)) => {
+        Err((code, message, data)) => {
             let mut error = json!({"code": code, "message": message});
-            if let Some(kind) = kind {
-                error["data"] = json!(ErrorData {
-                    kind: kind.into(),
-                    detail: None,
-                });
+            if let Some(data) = data {
+                error["data"] = json!(data);
             }
             json!({"jsonrpc": "2.0", "id": id, "error": error})
         }
@@ -343,7 +350,7 @@ mod tests {
                 &json!({"modelId": "whisper-large-v3"}),
             )
             .unwrap_err();
-        assert_eq!(error.2, Some(error_kind::NOT_CONFIGURED));
+        assert_eq!(error.2.unwrap().kind, error_kind::NOT_CONFIGURED);
         let error = plugin
             .handle(
                 "transcription.loadModel",
@@ -372,9 +379,9 @@ mod tests {
             .handle("transcription.begin", &json!({"requestId": "a"}))
             .unwrap();
         plugin.pending.as_mut().unwrap().samples = vec![0.0; (MAXIMUM_UPLOAD_BYTES - 44) / 2 + 1];
-        let (code, message, kind) = plugin.handle("transcription.end", &json!({})).unwrap_err();
+        let (code, message, data) = plugin.handle("transcription.end", &json!({})).unwrap_err();
         assert_eq!(code, TRANSCRIPTION_FAILED);
-        assert_eq!(kind, Some(error_kind::REQUEST_TOO_LARGE));
+        assert_eq!(data.unwrap().kind, error_kind::REQUEST_TOO_LARGE);
         assert_eq!(
             message,
             "Recording exceeds Groq's 25 MB upload limit. Use a shorter recording."
@@ -534,6 +541,7 @@ mod tests {
         assert_eq!(reply["error"]["code"], TRANSCRIPTION_FAILED);
         assert_eq!(reply["error"]["data"]["kind"], "authentication");
         assert_eq!(reply["error"]["message"], "Invalid API key");
+        assert_eq!(reply["error"]["data"]["detail"], "Invalid API Key");
         let (_, content) = received.recv().unwrap();
         let content = String::from_utf8_lossy(&content);
         assert!(!content.contains("name=\"language\"") && !content.contains("name=\"prompt\""));

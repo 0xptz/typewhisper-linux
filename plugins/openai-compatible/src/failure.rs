@@ -139,6 +139,7 @@ pub fn network(reason: impl std::fmt::Display) -> Failure {
             kind: openai::ErrorKind::Network,
             message: format!("Network error: {reason}"),
             status: None,
+            detail: None,
         },
         detail: Some(reason),
     }
@@ -150,6 +151,7 @@ pub fn timeout() -> Failure {
             kind: openai::ErrorKind::Timeout,
             message: "API request timed out.".into(),
             status: None,
+            detail: None,
         },
         detail: None,
     }

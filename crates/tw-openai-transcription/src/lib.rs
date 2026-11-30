@@ -65,6 +65,8 @@ pub struct Error {
     pub message: String,
     /// The HTTP status, when the service answered.
     pub status: Option<u16>,
+    /// The service's own message, when it answered with an error status.
+    pub detail: Option<String>,
 }
 
 impl Error {
@@ -73,6 +75,7 @@ impl Error {
             kind,
             message: message.into(),
             status: None,
+            detail: None,
         }
     }
 }
@@ -267,16 +270,18 @@ pub fn status_error(status: u16, body: &str) -> Error {
         400..=499 => ErrorKind::InvalidRequest,
         _ => ErrorKind::Server,
     };
+    let detail = error_message(body);
     let message = match status {
         401 => "Invalid API key".to_owned(),
         413 => "Audio too large".to_owned(),
         429 => "Rate limit reached, please wait".to_owned(),
-        _ => format!("API error {status}: {}", error_message(body)),
+        _ => format!("API error {status}: {detail}"),
     };
     Error {
         kind,
         message,
         status: Some(status),
+        detail: Some(detail).filter(|d| !d.trim().is_empty()),
     }
 }
 
@@ -586,7 +591,16 @@ mod tests {
                 (error.kind, error.message.as_str(), error.status),
                 (kind, message, Some(status))
             );
+            assert_eq!(
+                error.detail.as_deref(),
+                Some("The model `whisper-large-v4` does not exist")
+            );
         }
+        assert_eq!(status_error(503, "").detail, None);
+        assert_eq!(
+            status_error(502, "Bad Gateway").detail.as_deref(),
+            Some("Bad Gateway")
+        );
         assert_eq!(error_message(r#"{"error": "plain"}"#), "plain");
         assert_eq!(error_message(&"x".repeat(300)).len(), 200);
         assert_eq!(ErrorKind::RateLimit.name(), "rateLimit");
