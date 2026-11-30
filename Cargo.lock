@@ -2569,6 +2569,7 @@ dependencies = [
  "gettext-rs",
  "libpulse-binding",
  "oo7",
+ "rustix",
  "serde_json",
  "wl-clipboard-rs",
 ]

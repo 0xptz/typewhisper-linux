@@ -48,9 +48,26 @@ enum Backend {
 
 impl SecretStore {
     /// Opens the desktop's keyring.
+    ///
+    /// This is `oo7::Keyring::new` over a connection from [`crate::bus`]:
+    /// oo7 asks the Secret portal for the key through ashpd's own session bus
+    /// connection, which older xdg-dbus-proxy versions turn away.
     pub async fn open() -> Result<Self, SecretError> {
+        let connection = crate::bus::session().await.map_err(error)?;
+        let keyring = if ashpd::is_sandboxed() {
+            match portal_secret(&connection).await {
+                Ok(secret) => oo7::Keyring::sandboxed_with_path(keyring_file()?, secret).await?,
+                // As oo7 does: without the portal, the Secret Service.
+                Err(ashpd::Error::PortalNotFound(_)) => {
+                    oo7::Keyring::host_with_connection(connection).await?
+                }
+                Err(e) => return Err(error(e)),
+            }
+        } else {
+            oo7::Keyring::host_with_connection(connection).await?
+        };
         Ok(Self {
-            backend: Backend::Keyring(oo7::Keyring::new().await?),
+            backend: Backend::Keyring(keyring),
         })
     }
 
@@ -143,6 +160,44 @@ impl SecretStore {
 
 /// A locked keyring asks the user for its password; the login keyring is
 /// usually unlocked already.
+/// The file that `oo7::Keyring::new` keeps the keyring in inside Flatpak,
+/// `keyrings/default.keyring` in the data folder (oo7's `default_path`, which
+/// it does not export).
+fn keyring_file() -> Result<std::path::PathBuf, SecretError> {
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        })
+        .ok_or_else(|| SecretError("no data folder".into()))?;
+    Ok(data.join("keyrings").join("default.keyring"))
+}
+
+fn error(error: impl std::fmt::Display) -> SecretError {
+    SecretError(error.to_string())
+}
+
+/// The key of the app's keyring file from the Secret portal, as
+/// `oo7::Secret::sandboxed` gets it, over `connection`.
+async fn portal_secret(connection: &ashpd::zbus::Connection) -> Result<oo7::Secret, ashpd::Error> {
+    use std::io::Read;
+
+    let portal = ashpd::desktop::secret::Secret::with_connection(connection.clone()).await?;
+    let (mut ours, theirs) = std::os::unix::net::UnixStream::pair()?;
+    let request = portal.retrieve(&theirs, Default::default()).await?;
+    drop(theirs);
+    // A refused request sends no secret, and the portal may keep its end
+    // open, so reading would wait for an end that never comes.
+    request.response()?;
+    let mut secret = Vec::with_capacity(64);
+    ours.read_to_end(&mut secret)?;
+    Ok(oo7::Secret::blob(secret))
+}
+
 async fn unlock(keyring: &oo7::Keyring) -> Result<(), SecretError> {
     if keyring.is_locked().await? {
         keyring.unlock().await?;

@@ -8,7 +8,7 @@ use ashpd::zbus;
 /// app ID with the portal. Portals identify host apps per connection, and the
 /// consent dialogs show the name from the matching `.desktop` file.
 pub async fn connection(app_id: &str) -> zbus::Result<zbus::Connection> {
-    let connection = zbus::Connection::session().await?;
+    let connection = crate::bus::session().await?;
     if std::env::var_os("FLATPAK_ID").is_none() {
         let options: HashMap<&str, zbus::Variant<'_>> = HashMap::new();
         // Fails when the portal already knows the app (for example from its
