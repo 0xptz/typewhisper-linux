@@ -16,6 +16,8 @@ use tw_platform::i18n::{n_, tr, tr_with};
 /// that has none.
 const BUILT_IN: &[&str] = &[
     "alacritty",
+    // Ptyxis from Flathub; distributions ship it as org.gnome.Ptyxis.
+    "app.devsuite.ptyxis",
     "com.gexperts.tilix",
     "com.mitchellh.ghostty",
     "com.raggesilver.blackbox",
