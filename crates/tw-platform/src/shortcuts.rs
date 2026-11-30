@@ -99,6 +99,10 @@ pub enum Signal {
     Key(String, ShortcutEvent),
     /// The user changed keys, for example in the desktop's settings.
     Changed(Vec<Binding>),
+    /// The desktop closed the session, or the portal went away, as when it
+    /// restarts after an update. The session's keys are gone, and nothing
+    /// follows this signal.
+    Closed,
 }
 
 #[derive(Debug)]
@@ -300,9 +304,59 @@ async fn session_signals(
         .interface(INTERFACE)
         .build()?;
     let messages = MessageStream::for_match_rule(rule, connection, None).await?;
+    // The match rule above names the portal by its unique name, so a portal
+    // that restarts is never heard again, and the session went with the old
+    // one. The bus tells when the name changes hands, the portal when it
+    // closes the session itself.
+    let owner_changed = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender("org.freedesktop.DBus")
+        .interface("org.freedesktop.DBus")
+        .member("NameOwnerChanged")
+        .add_arg(PORTAL_NAME)
+        .build()?;
+    let session_closed = MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .sender(owner.as_str())
+        .path(path.as_str())
+        .interface("org.freedesktop.portal.Session")
+        .member("Closed")
+        .build()?;
+    let gone = stream::select(
+        MessageStream::for_match_rule(owner_changed, connection, None).await?,
+        MessageStream::for_match_rule(session_closed, connection, None).await?,
+    );
+    let incoming = stream::select(
+        messages.map(move |message| Some(message.ok().and_then(|m| parse_signal(&m, &path, &ids)))),
+        gone.map(|_| None),
+    );
+    Ok(signals_until_closed(incoming))
+}
+
+/// The session's signals from what arrives: `Some` is a message of the
+/// session, parsed if it is one of its signals, and `None` says that the
+/// session is gone. Nothing follows [`Signal::Closed`].
+fn signals_until_closed(
+    incoming: impl Stream<Item = Option<Option<Parsed>>>,
+) -> impl Stream<Item = Signal> {
     let mut repeats = RepeatFilter::default();
-    Ok(messages.flat_map(move |message| {
-        let signals = match message.ok().and_then(|m| parse_signal(&m, &path, &ids)) {
+    let mut closed = false;
+    incoming.flat_map(move |parsed| {
+        if closed {
+            return stream::iter(Vec::new());
+        }
+        let Some(parsed) = parsed else {
+            // A key held at that moment sends no `Deactivated` any more.
+            closed = true;
+            let signals: Vec<Signal> = repeats
+                .release_all()
+                .into_iter()
+                .map(|id| Signal::Key(id, ShortcutEvent::Released))
+                .chain([Signal::Closed])
+                .collect();
+            return stream::iter(signals);
+        };
+        let signals: Vec<Signal> = match parsed {
             Some(Parsed::Key(id, event, timestamp)) => repeats
                 .filter(
                     &id,
@@ -325,7 +379,7 @@ async fn session_signals(
             None => Vec::new(),
         };
         stream::iter(signals)
-    }))
+    })
 }
 
 /// A signal of the session, with the time the desktop stamped on a key's.
@@ -649,6 +703,29 @@ mod tests {
     use Command::{Start, Stop};
     use ShortcutEvent::{Pressed, Released};
     use Trigger::{Hybrid, PushToTalk, Toggle};
+
+    #[test]
+    fn a_closed_session_lets_held_keys_go_and_ends_the_signals() {
+        let key = |id: &str, event| Some(Some(Parsed::Key(id.into(), event, 0)));
+        let incoming = stream::iter(vec![
+            key("dictate", Pressed),
+            // The portal restarted, or the desktop closed the session.
+            None,
+            // What still arrives afterwards belongs to no session.
+            key("dictate", Pressed),
+            None,
+        ]);
+        let signals: Vec<Signal> =
+            async_io::block_on(signals_until_closed(incoming).collect::<Vec<_>>());
+        assert_eq!(
+            signals,
+            vec![
+                Signal::Key("dictate".into(), Pressed),
+                Signal::Key("dictate".into(), Released),
+                Signal::Closed,
+            ]
+        );
+    }
 
     /// Plays key signals as GNOME or KDE send them through the repeat filter
     /// and the interpreter, with the app's recording state in between.
