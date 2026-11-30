@@ -39,3 +39,5 @@ Results of the first run are in [docs/spike-2026-11.md](../docs/spike-2026-11.md
 `appimage/build-appimage.sh` builds the AppImage in a container from `appimage/Dockerfile`
 with linuxdeploy and its GTK plugin. `appimage/apprun-hook.sh` runs at every start: it
 points the app at the bundled plugins and writes the `.desktop` file the portals need.
+The autostart entry of Launch at Login is the app's job: it follows the running
+AppImage at every start.

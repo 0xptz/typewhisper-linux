@@ -56,11 +56,22 @@ pub fn cache_dir() -> std::io::Result<PathBuf> {
 /// so the AppImage file itself, which its runtime names in `$APPIMAGE`, is the
 /// program to start. Every program an AppImage starts inherits the variable,
 /// so it counts only while this program runs from that AppImage's mount,
-/// `$APPDIR`.
+/// `$APPDIR`. An AppImage that was moved or removed while it ran gives an
+/// error rather than the path in its mount, which would be gone as well.
 pub fn executable() -> std::io::Result<PathBuf> {
     let program = std::env::current_exe()?;
-    if let Some(appimage) = appimage_of(&program) {
-        return Ok(appimage);
+    match origin_of(&program) {
+        Origin::AppImage(appimage) => return Ok(appimage),
+        Origin::MovedAppImage(appimage) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!(
+                    "{} was moved or removed while TypeWhisper ran",
+                    appimage.display()
+                ),
+            ));
+        }
+        Origin::Plain => {}
     }
     if program.exists() {
         return Ok(program);
@@ -78,23 +89,54 @@ pub fn executable() -> std::io::Result<PathBuf> {
         })
 }
 
-/// The AppImage that `program` runs from, if any.
-fn appimage_of(program: &std::path::Path) -> Option<PathBuf> {
-    let var = |name| std::env::var_os(name).map(PathBuf::from);
-    appimage_for(program, var("APPIMAGE"), var("APPDIR"))
+/// Where a program runs from.
+#[derive(Debug, PartialEq, Eq)]
+enum Origin {
+    /// From the mount of this AppImage file.
+    AppImage(PathBuf),
+    /// From the mount of an AppImage whose file, named here, is no longer
+    /// there.
+    MovedAppImage(PathBuf),
+    /// From a file of its own, which includes an AppDir that the user
+    /// extracted and started without the AppImage runtime.
+    Plain,
 }
 
-fn appimage_for(
-    program: &std::path::Path,
-    appimage: Option<PathBuf>,
-    appdir: Option<PathBuf>,
-) -> Option<PathBuf> {
-    let (appimage, appdir) = (appimage?, appdir?);
-    (appimage.is_absolute()
-        && appimage.is_file()
-        && appdir.is_absolute()
-        && program.starts_with(&appdir))
-    .then_some(appimage)
+fn origin_of(program: &Path) -> Origin {
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    origin_for(program, var("APPIMAGE"), var("APPDIR"))
+}
+
+fn origin_for(program: &Path, appimage: Option<PathBuf>, appdir: Option<PathBuf>) -> Origin {
+    let (Some(appimage), Some(appdir)) = (appimage, appdir) else {
+        return Origin::Plain;
+    };
+    if !appdir.is_absolute() || !program.starts_with(&appdir) {
+        return Origin::Plain;
+    }
+    if appimage.is_absolute() && appimage.is_file() {
+        Origin::AppImage(appimage)
+    } else {
+        Origin::MovedAppImage(appimage)
+    }
+}
+
+/// True for an AppImage file of type 1 or 2: an ELF file with the AppImage
+/// spec's magic `AI` and the type in the padding of its ELF header, bytes 8
+/// to 10. A file that cannot be read is none.
+pub fn is_appimage(path: &Path) -> bool {
+    use std::io::Read;
+    let mut header = [0; 11];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut header))
+        .is_ok()
+        && header[..4] == *b"\x7fELF"
+        && header[8..10] == *b"AI"
+        && matches!(header[10], 1 | 2)
 }
 
 /// The folder in the data folder that holds a folder for each plugin.
@@ -183,25 +225,73 @@ mod tests {
 
     #[test]
     fn an_appimage_counts_only_for_the_program_in_it() {
+        use super::Origin;
         use std::path::{Path, PathBuf};
         let appimage = std::env::current_exe().unwrap();
         let some = |p: &Path| Some(p.to_path_buf());
         let mount = PathBuf::from("/tmp/.mount_TypeWhAbc");
         let inside = mount.join("usr/bin/typewhisper");
         assert_eq!(
-            super::appimage_for(&inside, some(&appimage), some(&mount)),
-            Some(appimage.clone())
+            super::origin_for(&inside, some(&appimage), some(&mount)),
+            Origin::AppImage(appimage.clone())
         );
         // Inherited from an AppImage that started this program elsewhere.
         let native = Path::new("/usr/bin/typewhisper");
         assert_eq!(
-            super::appimage_for(native, some(&appimage), some(&mount)),
-            None
+            super::origin_for(native, some(&appimage), some(&mount)),
+            Origin::Plain
         );
-        assert_eq!(super::appimage_for(&inside, some(&appimage), None), None);
         assert_eq!(
-            super::appimage_for(&inside, some(Path::new("/gone")), some(&mount)),
-            None
+            super::origin_for(&inside, some(&appimage), None),
+            Origin::Plain
         );
+        assert_eq!(
+            super::origin_for(&inside, some(&appimage), some(Path::new("relative"))),
+            Origin::Plain
+        );
+        // An extracted AppDir started by its AppRun, without the runtime.
+        assert_eq!(
+            super::origin_for(&inside, None, some(&mount)),
+            Origin::Plain
+        );
+        // The AppImage was moved or removed while it ran.
+        assert_eq!(
+            super::origin_for(&inside, some(Path::new("/gone")), some(&mount)),
+            Origin::MovedAppImage(PathBuf::from("/gone"))
+        );
+        assert_eq!(
+            super::origin_for(&inside, some(Path::new("gone")), some(&mount)),
+            Origin::MovedAppImage(PathBuf::from("gone"))
+        );
+    }
+
+    #[test]
+    fn knows_an_appimage_by_its_magic() {
+        let dir = std::env::temp_dir().join(format!("tw-appimage-magic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let header = |kind: u8| {
+            let mut bytes = b"\x7fELF\x02\x01\x01\x00AI".to_vec();
+            bytes.push(kind);
+            bytes.extend_from_slice(&[0; 53]);
+            bytes
+        };
+        assert!(super::is_appimage(&file("type2", &header(2))));
+        assert!(super::is_appimage(&file("type1", &header(1))));
+        assert!(!super::is_appimage(&file("type3", &header(3))));
+        assert!(!super::is_appimage(&file(
+            "short",
+            b"\x7fELF\x02\x01\x01\x00AI"
+        )));
+        assert!(!super::is_appimage(&file("script", b"#!/bin/sh\nexit 0\n")));
+        assert!(!super::is_appimage(&dir.join("missing")));
+        assert!(!super::is_appimage(&dir));
+        assert!(!super::is_appimage(&std::env::current_exe().unwrap()));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -12,6 +12,8 @@ unset GDK_BACKEND GTK_THEME
 # The desktop portals accept the app ID only when a .desktop file of that name
 # names a program that exists. Write one that starts this AppImage, unless the
 # user has one of another installation, such as tools/dev/install-dev.sh's.
+# The autostart entry of Launch at Login is the app's: it follows the running
+# AppImage itself (tw_platform::autostart::AutostartFile::follow).
 typewhisper_desktop_integration() {
   [[ -n ${APPIMAGE:-} && -f $APPIMAGE ]] || return 0
   local data="${XDG_DATA_HOME:-}"
