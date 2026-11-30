@@ -78,7 +78,9 @@ class UIFileTests(unittest.TestCase):
             "crates/typewhisper/data/window.ui",
             "packaging/com.typewhisper.TypeWhisper.svg",
             "gnome-shell-extension/typewhisper@typewhisper.com/stylesheet.css",
-            "crates/typewhisper/po/de.po",
+            "po/de.po",
+            "po/typewhisper.pot",
+            "po/LINGUAS",
             "crates/typewhisper/src/shell_bridge.rs",
             "crates/typewhisper/src/app.rs",
             "crates/tw-platform/src/insert.rs",
@@ -94,7 +96,8 @@ class UIFileTests(unittest.TestCase):
             "crates/typewhisper/data/window.ui",
             "packaging/com.typewhisper.TypeWhisper.svg",
             "gnome-shell-extension/typewhisper@typewhisper.com/stylesheet.css",
-            "crates/typewhisper/po/de.po",
+            "po/de.po",
+            "po/typewhisper.pot",
             "crates/typewhisper/src/app.rs",
             "crates/typewhisper/src/old_badge.rs",
             "gnome-shell-extension/typewhisper@typewhisper.com/extension.js",
@@ -147,6 +150,15 @@ class DescriptionTests(unittest.TestCase):
         self.assertNotIn("https://example.com/x.png", visible_text(body))
         self.assertEqual(self.problems("(perf) Faster rows", body, self.VIEW),
                          ["Screenshots missing", "Measurement table missing"])
+
+    def test_translations_alone_are_visible(self):
+        # The gettext catalogs are in the top-level folder po/, outside the crates.
+        ticked = TEMPLATE.replace("- [ ] No visible UI change", "- [x] No visible UI change")
+        for path in ("po/de.po", "po/typewhisper.pot"):
+            self.assertEqual(self.problems("(bug) Fix a translation", TEMPLATE, [path]), ["Screenshots missing"], path)
+            self.assertEqual(self.problems("(bug) Fix a translation", ticked, [path]), [], path)
+        # The list of languages is no catalog.
+        self.assertEqual(self.problems("(chore) Sort the languages", TEMPLATE, ["po/LINGUAS"]), [])
 
     def test_no_visible_change_needs_nothing(self):
         self.assertEqual(self.problems("(bug) Fix a race", TEMPLATE, ["crates/tw-plugin-host/src/lib.rs"]), [])
