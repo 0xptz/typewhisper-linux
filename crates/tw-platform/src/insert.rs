@@ -13,8 +13,8 @@
 //! To preserve the clipboard, the session reads what the clipboard holds before
 //! the paste and offers it again afterwards. The desktop fetches it once, as it
 //! does with every new selection, and keeps it after the session closes.
-//! Every path reads the types in [`read_order`] and leaves out the images a
-//! toolkit encodes from an `image/png` it also offers ([`keep`]), and a type
+//! Every path reads the types in [`read_order`] and, once the `image/png` is
+//! read, leaves out the images a toolkit encodes from it ([`skips`]). A type
 //! that cannot be read in full is left out as a whole, never cut short.
 //!
 //! Where the compositor offers Wayland data-control (KDE Plasma, wlroots), the
@@ -156,15 +156,12 @@ pub(crate) fn read_order(names: &[&str]) -> Vec<usize> {
     order
 }
 
-/// Which of the clipboard types `names` a snapshot reads: all but the images
-/// encoded from an `image/png` in the same offer, which stays. Never none of
-/// a non-empty list.
-pub(crate) fn keep(names: &[&str]) -> Vec<bool> {
-    let png = names.iter().any(|name| name.eq_ignore_ascii_case(PNG));
-    names
-        .iter()
-        .map(|name| !(png && is_reencoded_image(name)))
-        .collect()
+/// Whether a snapshot that reads in [`read_order`] leaves out the type
+/// `name`: an image encoded on request from an `image/png` already read.
+/// Before the PNG is read, or when it could not be, those encodings are the
+/// image, so they are read in its place.
+pub(crate) fn skips(name: &str, png_read: bool) -> bool {
+    png_read && is_reencoded_image(name)
 }
 
 /// Why one clipboard type was not read.
@@ -577,8 +574,8 @@ async fn insert_x11(
     restored.map(|()| pasted)
 }
 
-/// Reads the types the clipboard offers, but not the images encoded from an
-/// `image/png` in the same offer (see [`keep`]). A type the portal fails to
+/// Reads the types the clipboard offers in [`read_order`], but not the images
+/// encoded from an `image/png` it read (see [`skips`]). A type the portal fails to
 /// read or that does not fit in what is left of [`SNAPSHOT_LIMIT`] is left
 /// out as a whole, so a restored clipboard may lack a rich format. `None`,
 /// so that nothing is restored, when a type does not finish in time or none
@@ -626,11 +623,14 @@ async fn snapshot(
     if owner.mime_types().is_empty() {
         return Some(empty());
     }
-    let names: Vec<&str> = owner.mime_types().iter().map(String::as_str).collect();
-    let mut saved = Snapshot::new();
+    let mimes = owner.mime_types();
+    let names: Vec<&str> = mimes.iter().map(String::as_str).collect();
+    let mut saved = Vec::new();
     let mut total = 0u64;
-    for (mime, keep) in owner.mime_types().iter().zip(keep(&names)) {
-        if !keep {
+    let mut png_read = false;
+    for index in read_order(&names) {
+        let mime = &mimes[index];
+        if skips(mime, png_read) {
             continue;
         }
         // A type that cannot be read in full would come back damaged: it is
@@ -638,7 +638,8 @@ async fn snapshot(
         match read_selection(clipboard, session, mime, SNAPSHOT_LIMIT - total).await {
             Ok(bytes) => {
                 total += bytes.len() as u64;
-                saved.push((mime.clone(), bytes));
+                png_read |= mime.eq_ignore_ascii_case(PNG);
+                saved.push((index, mime.clone(), bytes));
             }
             Err(Unread::Failed | Unread::TooLarge) => {
                 eprintln!("typewhisper: the clipboard is restored without {mime}");
@@ -647,7 +648,16 @@ async fn snapshot(
         }
     }
     // Restoring nothing would empty a clipboard that has content.
-    (!saved.is_empty()).then_some(saved)
+    (!saved.is_empty()).then(|| in_offer_order(saved))
+}
+
+/// The types a snapshot read, `(index in the offer, type, content)`, back in
+/// the order the owner offered them, which an app pasting may go by.
+pub(crate) fn in_offer_order(mut read: Vec<(usize, String, Vec<u8>)>) -> Snapshot {
+    read.sort_by_key(|(index, _, _)| *index);
+    read.into_iter()
+        .map(|(_, mime, bytes)| (mime, bytes))
+        .collect()
 }
 
 /// Reads one clipboard type, `limit` bytes at most.
@@ -993,31 +1003,44 @@ mod tests {
         "audio/x-riff",
     ];
 
-    fn kept<'a>(names: &[&'a str]) -> Vec<&'a str> {
-        names
-            .iter()
-            .zip(keep(names))
-            .filter_map(|(name, keep)| keep.then_some(*name))
-            .collect()
+    /// The types a snapshot keeps when the reads of `failing` fail and the
+    /// others succeed, in the order it reads them.
+    fn kept<'a>(names: &[&'a str], failing: &[&str]) -> Vec<&'a str> {
+        let mut png_read = false;
+        let mut kept = Vec::new();
+        for index in read_order(names) {
+            let name = names[index];
+            if skips(name, png_read) || failing.contains(&name) {
+                continue;
+            }
+            png_read |= name.eq_ignore_ascii_case(PNG);
+            kept.push(name);
+        }
+        kept
     }
 
     #[test]
     fn keeps_the_png_of_an_image_and_not_its_encodings() {
-        assert_eq!(kept(GTK3_IMAGE), ["image/png"]);
+        assert_eq!(kept(GTK3_IMAGE, &[]), ["image/png"]);
         // The PNG is read before them; text/ico is no text.
         assert_eq!(read_order(GTK3_IMAGE)[0], 0);
         let order = read_order(&["text/ico", "image/png", "UTF8_STRING"]);
         assert_eq!(order, [2, 1, 0]);
         // An image that is no encoding of the PNG stays.
         assert_eq!(
-            kept(&["image/svg+xml", "image/png"]),
-            ["image/svg+xml", "image/png"]
+            kept(&["image/svg+xml", "image/png"], &[]),
+            ["image/png", "image/svg+xml"]
         );
         // Without a PNG, the other formats are the image.
-        assert_eq!(kept(&["image/jpeg"]), ["image/jpeg"]);
+        assert_eq!(kept(&["image/jpeg"], &[]), ["image/jpeg"]);
         assert_eq!(
-            kept(&["image/bmp", "image/tiff"]),
+            kept(&["image/bmp", "image/tiff"], &[]),
             ["image/bmp", "image/tiff"]
+        );
+        // A PNG that cannot be read leaves its encodings as the image.
+        assert_eq!(
+            kept(&["image/png", "image/jpeg"], &["image/png"]),
+            ["image/jpeg"]
         );
     }
 
@@ -1037,16 +1060,30 @@ mod tests {
             "text/uri-list",
         ];
         assert_eq!(read_order(&names), [1, 4, 5, 6, 7, 8, 9, 10, 3, 0, 2]);
-        assert!(keep(&names[1..]).into_iter().all(|keep| keep));
+        let read: Vec<&str> = read_order(&names).into_iter().map(|i| names[i]).collect();
         assert_eq!(
-            kept(&names),
-            names
-                .iter()
+            kept(&names, &[]),
+            read.iter()
                 .filter(|n| **n != "image/x-xpixmap")
                 .copied()
                 .collect::<Vec<_>>()
         );
-        assert!(keep(&[]).is_empty());
+        assert!(kept(&[], &[]).is_empty());
+    }
+
+    #[test]
+    fn restores_in_offer_order() {
+        let read = vec![
+            (2, "text/plain".to_owned(), vec![2]),
+            (0, "image/png".to_owned(), vec![0]),
+        ];
+        assert_eq!(
+            in_offer_order(read),
+            [
+                ("image/png".to_owned(), vec![0]),
+                ("text/plain".to_owned(), vec![2])
+            ]
+        );
     }
 
     /// The keys the keymap names: KEY_LEFTCTRL 29 and KEY_LEFTSHIFT 42 by

@@ -24,7 +24,7 @@ With "Preserve clipboard content" on, the clipboard holds its previous content
 again after the paste, images and other large content up to 32 MB included. An app
 that copies an image often offers it in many formats it encodes on request, such as
 GTK's BMP, TIFF, ICO, WebP and JPEG copies of a screenshot; once the PNG is read,
-those are left out. A format that cannot be read in full in time is left out as a
+those are left out, and when it cannot be read, they are read in its place. A format that cannot be read in full in time is left out as a
 whole, so a restored clipboard may lack a rich format, but never holds a damaged one.
 While the dictation is on the clipboard for the paste, it carries the hint
 `x-kde-passwordManagerHint`, so that clipboard histories such as Klipper, CopyQ and
