@@ -28,6 +28,9 @@
 //!
 //! The paste keys go as keysyms, so the desktop finds V in the active layout,
 //! or as keycodes where keysyms lose the modifiers, see [`KeyInput`].
+//!
+//! X11 sessions have no RemoteDesktop portal and need none: there the app owns
+//! the clipboard and presses the keys through XTEST itself, see [`crate::x11`].
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -127,6 +130,8 @@ pub enum InsertError {
     /// The desktop did not fetch copied text.
     NotCopied,
     Portal(ashpd::Error),
+    /// The X server did not let the app paste.
+    X11(String),
 }
 
 impl std::fmt::Display for InsertError {
@@ -144,6 +149,10 @@ impl std::fmt::Display for InsertError {
             InsertError::Portal(error) => f.write_str(&tr_with(
                 "The desktop refused the insertion: {error}",
                 &[("error", &error.to_string())],
+            )),
+            InsertError::X11(error) => f.write_str(&tr_with(
+                "The desktop refused the insertion: {error}",
+                &[("error", error)],
             )),
         }
     }
@@ -168,13 +177,17 @@ impl TextInserter {
         }
     }
 
-    /// True once the user has approved remote control and the desktop gave a restore token.
+    /// True once the user has approved remote control and the desktop gave a
+    /// restore token. X11 asks for no approval.
     pub fn is_approved(&self) -> bool {
-        self.token_file.exists()
+        crate::x11::is_session() || self.token_file.exists()
     }
 
     /// Asks for approval (dialog on first use) without inserting anything.
     pub async fn approve(&self) -> Result<(), InsertError> {
+        if crate::x11::is_session() {
+            return Ok(());
+        }
         let (_, _, session) = self.open().await?;
         let _ = session.close().await;
         Ok(())
@@ -209,6 +222,9 @@ impl TextInserter {
         input: KeyInput,
         still_wanted: impl AsyncFnOnce() -> bool,
     ) -> Result<Paste, InsertError> {
+        if crate::x11::is_session() {
+            return insert_x11(text, preserve_clipboard, keys, still_wanted).await;
+        }
         let keys = key_events(keys, input);
         if crate::data_control::available().await {
             return self
@@ -261,6 +277,13 @@ impl TextInserter {
     /// the session stays open until the desktop has fetched the text, which it
     /// keeps after the session closes.
     pub async fn copy(&self, text: &str) -> Result<(), InsertError> {
+        if crate::x11::is_session() {
+            let text = text.to_owned();
+            return crate::x11::unblock(move || crate::x11::offer(&text))
+                .await
+                .map(drop)
+                .map_err(InsertError::Clipboard);
+        }
         if crate::data_control::available().await {
             return crate::data_control::offer_text(text, false)
                 .await
@@ -394,6 +417,59 @@ impl TextInserter {
             None => Ok(()),
         }
     }
+}
+
+/// Pastes in an X11 session: owns the clipboard with `text`, presses the keys
+/// through XTEST and, if asked, puts the previous content back, unless
+/// another app copied something meanwhile.
+async fn insert_x11(
+    text: &str,
+    preserve_clipboard: bool,
+    keys: PasteKeys,
+    still_wanted: impl AsyncFnOnce() -> bool,
+) -> Result<Paste, InsertError> {
+    use crate::x11;
+    let saved = if preserve_clipboard {
+        x11::unblock(|| x11::snapshot(SNAPSHOT_LIMIT, READ_TIMEOUT)).await
+    } else {
+        None
+    };
+    let owned = text.to_owned();
+    let offer = x11::unblock(move || x11::offer(&owned))
+        .await
+        .map_err(InsertError::Clipboard)?;
+    let pasted = async {
+        if !still_wanted().await {
+            return Ok(Paste::Withheld);
+        }
+        let served = x11::unblock(x11::watch_focus).await;
+        x11::unblock(move || x11::press_paste(keys))
+            .await
+            .map_err(InsertError::X11)?;
+        // The app in front fetches the text once the keys are in. Without a
+        // fetch the text cannot have arrived, unless another owner, such as
+        // a clipboard manager, took the clipboard over and served it.
+        let deadline = std::time::Instant::now() + PASTE_GRACE + COPY_WAIT;
+        Timer::after(PASTE_GRACE).await;
+        while x11::served() == served && x11::still_offered(offer) {
+            if std::time::Instant::now() >= deadline {
+                return Err(InsertError::NotDelivered);
+            }
+            Timer::after(Duration::from_millis(50)).await;
+        }
+        Ok(Paste::Sent)
+    }
+    .await;
+    // The previous content comes back even when the keys failed.
+    let restored = match saved {
+        Some(saved) => x11::unblock(move || x11::restore(saved, offer))
+            .await
+            .map_err(InsertError::Clipboard),
+        // Not readable in full, or not asked for: the dictated text stays.
+        None => Ok(()),
+    };
+    let pasted = pasted?;
+    restored.map(|()| pasted)
 }
 
 /// Reads every type the clipboard offers. `None` when the content cannot be
