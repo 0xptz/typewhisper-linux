@@ -92,9 +92,16 @@ Each hotkey of the macOS app is its own global shortcut: hybrid, push-to-talk an
 toggle, cancel, and copying or pasting the last transcription. In Wayland
 sessions of GNOME and KDE Plasma the desktop assigns the keys. Only hybrid suggests one, Ctrl+Alt+D; the
 Hotkeys page shows the keys and opens the desktop's settings for them. Esc cancels a running dictation as on macOS:
-on GNOME through the GNOME Shell extension, on other desktops through a second
-portal session that holds Esc only while the dictation runs. Pausing the hotkeys
-from the status menu frees their keys until they are resumed.
+on GNOME Shell through the GNOME Shell extension (without it the Cancel hotkey
+cancels, since GNOME keeps only the shortcuts of an app's last session, so a
+second session for Esc would make it forget the hotkeys), on KDE Plasma through
+KGlobalAccel, and on other desktops, Budgie included, through a second portal
+session that holds Esc only while the dictation runs. Advanced asks for the
+extension only on GNOME Shell and only while the hotkeys are bound. A desktop
+that does not send the release of a held hotkey, for example because the lock
+screen took the key, costs at most the next press within 3 seconds; changing
+the keys in the desktop's settings counts as releasing a held hotkey. Pausing
+the hotkeys from the status menu frees their keys until they are resumed.
 
 X11 sessions, such as Cinnamon, MATE and XFCE, have neither the RemoteDesktop nor
 the GlobalShortcuts portal. There the app does without them, in every X11
