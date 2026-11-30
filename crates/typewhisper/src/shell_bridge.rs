@@ -22,6 +22,20 @@
 //! text in the indicator, such as the one after the first of two Esc presses.
 //! Each addition keeps protocol version 1: an older extension ignores the new
 //! signals and never calls the new methods.
+//!
+//! The calls that change something come only from the caller they are meant
+//! for: the extension's from the current owner of [`EXTENSION_NAME`], and
+//! `WindowActivated` from KWin's unique name. Any other session bus peer gets
+//! `AccessDenied`, so it can neither start a dictation from the menu nor fake
+//! the focused window, which decides where a dictation is pasted. The
+//! extension owns its name without allowing replacement, so no other peer can
+//! take it while the extension runs, and a Flatpak sees the owners of its own
+//! namespace. GNOME Shell's own name is no anchor: the shell lets another
+//! process replace it, and a Flatpak cannot see it. `GetMenu` stays open, as
+//! `MenuChanged` and the tray icon show the same menu to every peer. The check
+//! keeps out other programs, not a hostile one of the same user, which could
+//! own the extension's name where no extension runs, press keys through XTEST
+//! or call the app's `org.gtk.Actions`; the session bus trusts the same user.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -109,15 +123,53 @@ pub struct FocusedApp {
     pub window_id: Option<String>,
 }
 
-/// A focus report from the extension, or from the KWin script if
-/// `from_kwin`. Other calls give `None`.
-fn focus_report(method: &str, params: &glib::Variant, from_kwin: bool) -> Option<FocusedApp> {
+/// Who calls the bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Caller {
+    /// The current owner of [`EXTENSION_NAME`].
+    Extension,
+    /// KWin, which runs the script that reports the active window.
+    Kwin,
+    Other,
+}
+
+/// Tells who `sender` is, from the extension's and KWin's unique names as
+/// far as the app knows them.
+fn caller(sender: Option<&str>, extension: Option<&str>, kwin: Option<&str>) -> Caller {
+    match sender {
+        Some(sender) if extension == Some(sender) => Caller::Extension,
+        Some(sender) if kwin == Some(sender) => Caller::Kwin,
+        _ => Caller::Other,
+    }
+}
+
+/// `caller` may call `method`. `Features` also comes before the app learned
+/// the extension's name, which it does a moment after the extension took it;
+/// it counts only once its sender turns out to be the owner, see
+/// [`Extension::shows_menu`].
+fn allowed(method: &str, caller: Caller, owner_known: bool) -> bool {
+    match method {
+        "GetMenu" => true,
+        "Features" => caller == Caller::Extension || !owner_known,
+        "FocusChanged" | "FocusChangedWithId" | "ActivateMenuItem" | "CancelKeyPressed" => {
+            caller == Caller::Extension
+        }
+        "WindowActivated" | "WindowActivatedWithId" => caller == Caller::Kwin,
+        _ => false,
+    }
+}
+
+/// A focus report from the extension, or from the KWin script. Other calls,
+/// and reports from another caller, give `None`.
+fn focus_report(method: &str, params: &glib::Variant, caller: Caller) -> Option<FocusedApp> {
+    let from_kwin = caller == Caller::Kwin;
+    let from_extension = caller == Caller::Extension;
     let (app_id, title, window_id) = match method {
-        "FocusChanged" => params
+        "FocusChanged" if from_extension => params
             .get::<(u32, String, String)>()
             .filter(|(version, _, _)| *version == PROTOCOL_VERSION)
             .map(|(_, app_id, title)| (app_id, title, None))?,
-        "FocusChangedWithId" => params
+        "FocusChangedWithId" if from_extension => params
             .get::<(u32, String, String, String)>()
             .filter(|(version, ..)| *version == PROTOCOL_VERSION)
             .map(|(_, app_id, title, id)| (app_id, title, Some(id)))?,
@@ -172,10 +224,25 @@ impl Extension {
     }
 }
 
+/// The last focus report and the unique name of its sender. It counts while
+/// that sender is still the extension or KWin, so a report never outlives
+/// its reporter, however the reporter went.
+type Focus = Option<(String, FocusedApp)>;
+
+/// The report in `focus`, while its sender is still trusted.
+fn current_focus(focus: &Focus, extension: Option<&str>, kwin: Option<&str>) -> FocusedApp {
+    match focus {
+        Some((sender, report)) if caller(Some(sender), extension, kwin) != Caller::Other => {
+            report.clone()
+        }
+        _ => FocusedApp::default(),
+    }
+}
+
 pub struct ShellBridge {
     connection: gio::DBusConnection,
     _registration: gio::RegistrationId,
-    focused: Rc<RefCell<FocusedApp>>,
+    focused: Rc<RefCell<Focus>>,
     /// KWin's unique bus name once the script runs; other senders are ignored.
     kwin: Rc<RefCell<Option<String>>>,
     /// The status menu in the extension's format, for `GetMenu`.
@@ -193,7 +260,7 @@ impl ShellBridge {
     pub fn register(connection: gio::DBusConnection) -> Result<Self, glib::Error> {
         let node = gio::DBusNodeInfo::for_xml(XML)?;
         let interface = node.lookup_interface(INTERFACE).expect("interface in XML");
-        let focused = Rc::new(RefCell::new(FocusedApp::default()));
+        let focused = Rc::new(RefCell::new(None::<(String, FocusedApp)>));
         let kwin = Rc::new(RefCell::new(None::<String>));
         let menu = Rc::new(RefCell::new(String::new()));
         let menu_item = Rc::new(RefCell::new(None::<MenuItemHandler>));
@@ -210,6 +277,18 @@ impl ShellBridge {
         let registration = connection
             .register_object(PATH, &interface)
             .method_call(move |_, sender, _, _, method, params, invocation| {
+                let caller = caller(
+                    sender,
+                    known.borrow().owner.as_deref(),
+                    script_sender.borrow().as_deref(),
+                );
+                if !allowed(method, caller, known.borrow().owner.is_some()) {
+                    invocation.return_error(
+                        gio::DBusError::AccessDenied,
+                        "only the TypeWhisper GNOME Shell extension or KWin script may call this",
+                    );
+                    return;
+                }
                 match method {
                     "Features" => {
                         let named = params
@@ -225,15 +304,15 @@ impl ShellBridge {
                         return;
                     }
                     "CancelKeyPressed" => {
-                        let from_extension = sender.is_some()
-                            && known.borrow().owner.as_deref() == sender
-                            && params.get::<(u32,)>() == Some((PROTOCOL_VERSION,));
+                        let current = params.get::<(u32,)>() == Some((PROTOCOL_VERSION,));
                         invocation.return_value(None);
-                        if from_extension && let Some(handler) = pressed.borrow().as_ref() {
+                        if current && let Some(handler) = pressed.borrow().as_ref() {
                             handler();
                         }
                         return;
                     }
+                    // Open to every peer: MenuChanged and the tray icon show
+                    // the same menu to all of them.
                     "GetMenu" => {
                         if params.get::<(u32,)>() == Some((PROTOCOL_VERSION,)) {
                             let menu = current_menu.borrow().clone();
@@ -265,9 +344,10 @@ impl ShellBridge {
                     }
                     _ => {}
                 }
-                let from_kwin = sender.is_some() && sender == script_sender.borrow().as_deref();
-                if let Some(report) = focus_report(method, &params, from_kwin) {
-                    *target.borrow_mut() = report;
+                if let (Some(report), Some(sender)) =
+                    (focus_report(method, &params, caller), sender)
+                {
+                    *target.borrow_mut() = Some((sender.to_owned(), report));
                 }
                 invocation.return_value(None);
             })
@@ -313,7 +393,6 @@ impl ShellBridge {
         let cancel_key = Rc::clone(&self.cancel_key);
         let appeared = Rc::clone(&self.extension);
         let vanished = Rc::clone(&self.extension);
-        let focused = Rc::clone(&self.focused);
         let changed = Rc::clone(&self.extension_changed);
         let gone = Rc::clone(&self.extension_changed);
         gio::bus_watch_name_on_connection(
@@ -331,12 +410,7 @@ impl ShellBridge {
                 }
             },
             move |_, _| {
-                // Its last focus report no longer follows the focus. GIO also
-                // calls this at once when no extension runs, and a report from
-                // KWin must stay then.
-                if vanished.borrow().owner.is_some() {
-                    *focused.borrow_mut() = FocusedApp::default();
-                }
+                // Its last focus report stops counting with the owner.
                 *vanished.borrow_mut() = Extension::default();
                 if let Some(handler) = gone.borrow().as_ref() {
                     handler();
@@ -391,18 +465,15 @@ impl ShellBridge {
     pub fn accept_kwin_reports(&self, sender: String) {
         *self.kwin.borrow_mut() = Some(sender);
         // A KWin that quits or is replaced takes the script along, so its last
-        // report no longer follows the focus, and a new KWin is another sender.
+        // report stops counting, and a new KWin is another sender.
         let kwin = Rc::clone(&self.kwin);
-        let focused = Rc::clone(&self.focused);
         gio::bus_watch_name_on_connection(
             &self.connection,
             crate::kwin_script::KWIN,
             gio::BusNameWatcherFlags::NONE,
             |_, _, _| {},
             move |_, _| {
-                if kwin.borrow_mut().take().is_some() {
-                    *focused.borrow_mut() = FocusedApp::default();
-                }
+                kwin.borrow_mut().take();
             },
         );
     }
@@ -433,8 +504,14 @@ impl ShellBridge {
         );
     }
 
+    /// The focused app as the extension or KWin last reported it, while
+    /// that reporter still runs.
     pub fn focused_app(&self) -> FocusedApp {
-        self.focused.borrow().clone()
+        current_focus(
+            &self.focused.borrow(),
+            self.extension.borrow().owner.as_deref(),
+            self.kwin.borrow().as_deref(),
+        )
     }
 }
 
@@ -491,34 +568,125 @@ mod tests {
     #[test]
     fn reads_the_extension_reports_with_and_without_a_window_id() {
         let old = (PROTOCOL_VERSION, "org.example.Notes", "Notes").to_variant();
-        assert_eq!(focus_report("FocusChanged", &old, false), Some(notes(None)));
+        assert_eq!(
+            focus_report("FocusChanged", &old, Caller::Extension),
+            Some(notes(None))
+        );
         let new = (PROTOCOL_VERSION, "org.example.Notes", "Notes", "42").to_variant();
         assert_eq!(
-            focus_report("FocusChangedWithId", &new, false),
+            focus_report("FocusChangedWithId", &new, Caller::Extension),
             Some(notes(Some("42")))
         );
         let newer = (PROTOCOL_VERSION + 1, "org.example.Notes", "Notes", "42").to_variant();
-        assert_eq!(focus_report("FocusChangedWithId", &newer, false), None);
+        assert_eq!(
+            focus_report("FocusChangedWithId", &newer, Caller::Extension),
+            None
+        );
     }
 
     #[test]
     fn takes_window_reports_only_from_kwin() {
         let report = ("org.example.Notes", "Notes", "{a1}").to_variant();
-        assert_eq!(focus_report("WindowActivatedWithId", &report, false), None);
         assert_eq!(
-            focus_report("WindowActivatedWithId", &report, true),
+            focus_report("WindowActivatedWithId", &report, Caller::Extension),
+            None
+        );
+        assert_eq!(
+            focus_report("WindowActivatedWithId", &report, Caller::Kwin),
             Some(notes(Some("{a1}")))
         );
         let old = ("org.example.Notes", "Notes").to_variant();
         assert_eq!(
-            focus_report("WindowActivated", &old, true),
+            focus_report("WindowActivated", &old, Caller::Kwin),
             Some(notes(None))
         );
         // KWin reports that no window is active with empty strings.
         let nothing = ("", "", "").to_variant();
         assert_eq!(
-            focus_report("WindowActivatedWithId", &nothing, true),
+            focus_report("WindowActivatedWithId", &nothing, Caller::Kwin),
             Some(FocusedApp::default())
+        );
+    }
+
+    #[test]
+    fn takes_extension_reports_only_from_the_extension() {
+        let report = (PROTOCOL_VERSION, "org.example.Notes", "Notes", "42").to_variant();
+        assert_eq!(
+            focus_report("FocusChangedWithId", &report, Caller::Kwin),
+            None
+        );
+        assert_eq!(
+            focus_report("FocusChangedWithId", &report, Caller::Other),
+            None
+        );
+        let old = (PROTOCOL_VERSION, "org.example.Notes", "Notes").to_variant();
+        assert_eq!(focus_report("FocusChanged", &old, Caller::Other), None);
+    }
+
+    #[test]
+    fn tells_callers_apart_by_their_unique_name() {
+        let extension = Some(":1.5");
+        let kwin = Some(":1.9");
+        assert_eq!(caller(Some(":1.5"), extension, kwin), Caller::Extension);
+        assert_eq!(caller(Some(":1.9"), extension, kwin), Caller::Kwin);
+        assert_eq!(caller(Some(":1.7"), extension, kwin), Caller::Other);
+        // A peer-to-peer connection has no sender.
+        assert_eq!(caller(None, extension, kwin), Caller::Other);
+        // Nobody is trusted while the app knows neither name.
+        assert_eq!(caller(Some(":1.5"), None, None), Caller::Other);
+    }
+
+    #[test]
+    fn lets_each_caller_call_only_its_own_methods() {
+        for method in [
+            "FocusChanged",
+            "FocusChangedWithId",
+            "ActivateMenuItem",
+            "CancelKeyPressed",
+        ] {
+            assert!(allowed(method, Caller::Extension, true), "{method}");
+            assert!(!allowed(method, Caller::Kwin, true), "{method}");
+            assert!(!allowed(method, Caller::Other, true), "{method}");
+            // Before the app learned the owner, nobody is the extension.
+            assert!(!allowed(method, Caller::Other, false), "{method}");
+        }
+        for method in ["WindowActivated", "WindowActivatedWithId"] {
+            assert!(allowed(method, Caller::Kwin, true), "{method}");
+            assert!(!allowed(method, Caller::Extension, true), "{method}");
+            assert!(!allowed(method, Caller::Other, false), "{method}");
+        }
+        for caller in [Caller::Extension, Caller::Kwin, Caller::Other] {
+            assert!(allowed("GetMenu", caller, true));
+        }
+        // Features may come before the app knows the owner, but not from
+        // another peer once it does.
+        assert!(allowed("Features", Caller::Extension, true));
+        assert!(allowed("Features", Caller::Other, false));
+        assert!(!allowed("Features", Caller::Other, true));
+        assert!(!allowed("Features", Caller::Kwin, true));
+        assert!(!allowed("Unknown", Caller::Extension, true));
+    }
+
+    #[test]
+    fn a_focus_report_counts_while_its_reporter_is_trusted() {
+        let report = Some((":1.5".to_owned(), notes(Some("42"))));
+        assert_eq!(
+            current_focus(&report, Some(":1.5"), None),
+            notes(Some("42"))
+        );
+        // The extension went, or another one owns the name now.
+        assert_eq!(current_focus(&report, None, None), FocusedApp::default());
+        assert_eq!(
+            current_focus(&report, Some(":1.7"), None),
+            FocusedApp::default()
+        );
+        // A report from KWin stays while no extension runs, and ends with KWin.
+        let kwin = Some((":1.9".to_owned(), notes(None)));
+        assert_eq!(current_focus(&kwin, None, Some(":1.9")), notes(None));
+        assert_eq!(current_focus(&kwin, None, None), FocusedApp::default());
+        assert_eq!(
+            current_focus(&None, Some(":1.5"), None),
+            FocusedApp::default()
         );
     }
 }
