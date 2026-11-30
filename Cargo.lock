@@ -2666,6 +2666,7 @@ dependencies = [
  "libc",
  "libpulse-binding",
  "oo7",
+ "rustix",
  "serde",
  "serde_json",
  "tw-plugin-protocol",
