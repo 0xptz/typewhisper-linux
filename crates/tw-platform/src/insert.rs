@@ -507,11 +507,25 @@ impl TextInserter {
         if let Some(token) = token.as_deref() {
             options = options.set_restore_token(token.trim());
         }
-        remote.select_devices(session, options).await?.response()?;
-        let selected = remote
-            .start(session, None, StartOptions::default())
-            .await?
-            .response()?;
+        let selected = async {
+            remote.select_devices(session, options).await?.response()?;
+            remote
+                .start(session, None, StartOptions::default())
+                .await?
+                .response()
+        }
+        .await;
+        let selected = match selected {
+            Ok(selected) => selected,
+            // The user turned the dialog down, or the desktop refused the
+            // token: it is spent or no longer good, and keeping it would count
+            // as approved. A broken connection leaves it alone.
+            Err(error @ ashpd::Error::Response(_)) => {
+                let _ = std::fs::remove_file(&self.token_file);
+                return Err(error.into());
+            }
+            Err(error) => return Err(error.into()),
+        };
         let refusal = if !selected.devices().contains(DeviceType::KEYBOARD) {
             Some(n_(
                 "TypeWhisper may not type. Allow remote interaction in the desktop's dialog.",
@@ -894,8 +908,7 @@ async fn press(
     session: &Session<RemoteDesktop>,
     keys: &[(Key, KeyState)],
 ) -> Result<(), InsertError> {
-    Timer::after(KEY_GAP * 2).await;
-    for &(key, state) in keys {
+    let send = async |key: Key, state: KeyState| -> Result<(), InsertError> {
         match key {
             Key::Keysym(keysym) => {
                 remote
@@ -918,9 +931,37 @@ async fn press(
                     .await?
             }
         }
+        Ok(())
+    };
+    Timer::after(KEY_GAP * 2).await;
+    for (sent, &(key, state)) in keys.iter().enumerate() {
+        if let Err(error) = send(key, state).await {
+            // Ctrl or Shift that went down must come up again, or they stay
+            // held for the user once the paste gave up midway.
+            for (key, state) in still_down(&keys[..sent]) {
+                let _ = send(key, state).await;
+            }
+            return Err(error);
+        }
         Timer::after(KEY_GAP).await;
     }
     Ok(())
+}
+
+/// The releases for the keys of `sent` that went down and not up again, last
+/// pressed first.
+fn still_down(sent: &[(Key, KeyState)]) -> Vec<(Key, KeyState)> {
+    let mut down: Vec<Key> = Vec::new();
+    for &(key, state) in sent {
+        match state {
+            KeyState::Pressed => down.push(key),
+            _ => down.retain(|k| *k != key),
+        }
+    }
+    down.into_iter()
+        .rev()
+        .map(|key| (key, KeyState::Released))
+        .collect()
 }
 
 /// The modifiers go down first and come up last, in reverse order.
@@ -1090,6 +1131,27 @@ impl Restored {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_paste_lets_go_of_the_keys_that_went_down() {
+        use Key::Keysym;
+        use KeyState::{Pressed, Released};
+        let keys = key_events(PasteKeys::ControlShiftV, KeyInput::Keysyms);
+        let (control, shift) = (Keysym(KEYSYM_CONTROL_L), Keysym(KEYSYM_SHIFT_L));
+        // Failed on v: Shift and Ctrl are still down.
+        assert_eq!(
+            still_down(&keys[..2]),
+            vec![(shift, Released), (control, Released)]
+        );
+        // Failed on the release of Shift: only Ctrl is left.
+        assert_eq!(still_down(&keys[..5]), vec![(control, Released)]);
+        assert_eq!(still_down(&keys[..0]), vec![]);
+        assert_eq!(still_down(&keys), vec![]);
+        assert!(
+            keys.iter()
+                .all(|&(_, state)| state == Pressed || state == Released)
+        );
+    }
 
     #[test]
     fn terminals_get_shift_inside_control() {
