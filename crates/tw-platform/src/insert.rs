@@ -587,8 +587,12 @@ async fn insert_x11(
         if !still_wanted().await {
             return Ok(Paste::Withheld);
         }
-        let served = x11::unblock(x11::watch_focus).await;
-        x11::unblock(move || x11::press_paste(keys))
+        x11::unblock(x11::watch_focus).await;
+        // Counted from V on: an app in front that reads the new content as
+        // soon as the owner changes, such as one that updates its Paste
+        // action, would otherwise pass for the paste and bring the restore
+        // forward before the real fetch.
+        let served = x11::unblock(move || x11::press_paste(keys))
             .await
             .map_err(InsertError::X11)?;
         // The app in front fetches the text once the keys are in, and the
@@ -649,7 +653,7 @@ struct X11Fetch {
 }
 
 impl X11Fetch {
-    /// `before` is the count before the keys went down; `restoring` when the
+    /// `before` is the count right before V went down; `restoring` when the
     /// previous content comes back after the paste.
     fn new(before: u64, restoring: bool) -> Self {
         X11Fetch {
@@ -1518,6 +1522,23 @@ mod tests {
         assert_eq!(x11_paste(true, &ongoing, None), (400, Wait::Done));
         // A late first fetch still gets its full quiet time.
         assert_eq!(x11_paste(true, &[(390, 1)], None), (540, Wait::Done));
+    }
+
+    #[test]
+    fn a_fetch_before_v_does_not_bring_the_restore_forward() {
+        // The app in front read the new content as the owner changed, before
+        // V went down: press_paste's count already holds it. Its real fetch
+        // comes 200 ms after the keys and gets its full quiet time.
+        let mut fetch = X11Fetch::new(1, true);
+        let mut ended = None;
+        for ms in (0..1000).step_by(10) {
+            let served = if ms < 200 { 1 } else { 2 };
+            if fetch.step(Duration::from_millis(ms), served, true) != Wait::Pending {
+                ended = Some(ms);
+                break;
+            }
+        }
+        assert_eq!(ended, Some(350));
     }
 
     #[test]
