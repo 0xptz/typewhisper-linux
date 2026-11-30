@@ -1028,10 +1028,13 @@ impl App {
         self.refresh_hero();
     }
 
-    /// The user can record a hotkey's key now: in an X11 session, while the
-    /// hotkeys do not bind, no dictation runs and no recorder is open.
+    /// The user can record a hotkey's key now: in an X11 session that is
+    /// connected to the session bus, while the hotkeys do not bind, no
+    /// dictation runs and no recorder is open. Without the connection the
+    /// hotkeys cannot bind, so a recorded key would only change back.
     fn can_record_keys(&self, hotkeys: &Hotkeys) -> bool {
         hotkeys.records_keys()
+            && self.state.borrow().connection.is_some()
             && !hotkeys.is_binding()
             && !self.recording_key.get()
             && self.state.borrow().phase == Phase::Idle
