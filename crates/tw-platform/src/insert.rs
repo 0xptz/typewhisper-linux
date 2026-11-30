@@ -570,6 +570,7 @@ async fn insert_x11(
     } else {
         None
     };
+    let restoring = saved.is_some();
     let owned = text.to_owned();
     // With the setting on, clipboard managers should not keep the dictation,
     // as on macOS and on the data-control path. While the previous content is
@@ -590,18 +591,19 @@ async fn insert_x11(
         x11::unblock(move || x11::press_paste(keys))
             .await
             .map_err(InsertError::X11)?;
-        // The app in front fetches the text once the keys are in. Without a
-        // fetch the text cannot have arrived, unless another owner, such as
-        // a clipboard manager, took the clipboard over and served it.
-        let deadline = std::time::Instant::now() + PASTE_GRACE + COPY_WAIT;
-        Timer::after(PASTE_GRACE).await;
-        while x11::served() == served && x11::still_offered(offer) {
-            if std::time::Instant::now() >= deadline {
-                return Err(InsertError::NotDelivered);
+        // The app in front fetches the text once the keys are in, and the
+        // paste ends then, rather than after a fixed grace; see [`X11Fetch`].
+        let keys = std::time::Instant::now();
+        let mut fetch = X11Fetch::new(served, restoring);
+        loop {
+            match fetch.step(keys.elapsed(), x11::served(), x11::still_offered(offer)) {
+                Wait::Pending => {
+                    Timer::after(FETCH_POLL).await;
+                }
+                Wait::Done => return Ok(Paste::Sent),
+                Wait::NotDelivered => return Err(InsertError::NotDelivered),
             }
-            Timer::after(Duration::from_millis(50)).await;
         }
-        Ok(Paste::Sent)
     }
     .await;
     // The previous content comes back even when the keys failed.
@@ -613,6 +615,75 @@ async fn insert_x11(
         None => Ok(()),
     };
     outcome(pasted, restored)
+}
+
+/// How often the X11 paste looks whether the app in front fetched the text.
+const FETCH_POLL: Duration = Duration::from_millis(10);
+
+/// What the X11 paste does next, once its keys are in.
+#[derive(Debug, PartialEq, Eq)]
+enum Wait {
+    Pending,
+    Done,
+    NotDelivered,
+}
+
+/// Follows the fetches of the X11 paste's text by the app in front, counted
+/// by [`crate::x11::served`], to tell when the paste is over. Without a fetch
+/// the text cannot have arrived, unless another owner, such as a clipboard
+/// manager, took the clipboard over and served it, which counts only after
+/// [`PASTE_GRACE`]; with none either, the paste failed after
+/// [`PASTE_GRACE`] and [`COPY_WAIT`].
+///
+/// The first fetch ends a paste whose clipboard stays as it is. When the
+/// previous content comes back, the app in front may still fetch another
+/// type of the text, so the paste ends only once [`RESTORE_QUIET`] passed
+/// without one, as the portal path and macOS wait after a verified paste.
+/// Further fetches put that off up to [`PASTE_GRACE`] after the keys, but
+/// the first always gets its quiet time.
+struct X11Fetch {
+    restoring: bool,
+    count: u64,
+    first: Option<Duration>,
+    last: Duration,
+}
+
+impl X11Fetch {
+    /// `before` is the count before the keys went down; `restoring` when the
+    /// previous content comes back after the paste.
+    fn new(before: u64, restoring: bool) -> Self {
+        X11Fetch {
+            restoring,
+            count: before,
+            first: None,
+            last: Duration::ZERO,
+        }
+    }
+
+    /// Takes the count `served` and whether the text is `offered` still,
+    /// `elapsed` after the keys.
+    fn step(&mut self, elapsed: Duration, served: u64, offered: bool) -> Wait {
+        if served != self.count {
+            self.count = served;
+            self.first.get_or_insert(elapsed);
+            self.last = elapsed;
+        }
+        match self.first {
+            Some(_) if !self.restoring => Wait::Done,
+            Some(first) => {
+                let quiet = self.last + RESTORE_QUIET;
+                let latest = PASTE_GRACE.max(first + RESTORE_QUIET);
+                if elapsed >= quiet.min(latest) {
+                    Wait::Done
+                } else {
+                    Wait::Pending
+                }
+            }
+            None if !offered && elapsed >= PASTE_GRACE => Wait::Done,
+            None if elapsed >= PASTE_GRACE + COPY_WAIT => Wait::NotDelivered,
+            None => Wait::Pending,
+        }
+    }
 }
 
 /// The result of a paste and its clipboard restore: the paste decides. A
@@ -1408,5 +1479,58 @@ mod tests {
         }));
         // Past it, a request is declined rather than written in part.
         assert!(!restored.may_start());
+    }
+
+    /// Runs [`X11Fetch`] over fetch counts by the millisecond after the keys,
+    /// with the text offered until `taken`, and returns when it ended how.
+    fn x11_paste(restoring: bool, counts: &[(u64, u64)], taken: Option<u64>) -> (u64, Wait) {
+        let mut fetch = X11Fetch::new(0, restoring);
+        let mut served = 0;
+        for ms in (0..).step_by(10) {
+            if let Some(&(_, count)) = counts.iter().rev().find(|(at, _)| *at <= ms) {
+                served = count;
+            }
+            let offered = taken.is_none_or(|taken| ms < taken);
+            match fetch.step(Duration::from_millis(ms), served, offered) {
+                Wait::Pending => {}
+                done => return (ms, done),
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
+    fn an_x11_paste_that_keeps_the_text_ends_with_the_first_fetch() {
+        assert_eq!(x11_paste(false, &[(0, 1)], None), (0, Wait::Done));
+        assert_eq!(x11_paste(false, &[(40, 1)], None), (40, Wait::Done));
+    }
+
+    #[test]
+    fn an_x11_paste_that_restores_waits_until_fetches_are_quiet() {
+        assert_eq!(x11_paste(true, &[(30, 1)], None), (180, Wait::Done));
+        // A second type fetched after the first gets its quiet time too.
+        assert_eq!(
+            x11_paste(true, &[(30, 1), (100, 2)], None),
+            (250, Wait::Done)
+        );
+        // Fetches that go on put the restore off only up to the grace.
+        let ongoing: Vec<_> = (1..60).map(|n| (n * 30, n)).collect();
+        assert_eq!(x11_paste(true, &ongoing, None), (400, Wait::Done));
+        // A late first fetch still gets its full quiet time.
+        assert_eq!(x11_paste(true, &[(390, 1)], None), (540, Wait::Done));
+    }
+
+    #[test]
+    fn an_x11_paste_without_a_fetch_fails_after_the_copy_wait() {
+        assert_eq!(x11_paste(false, &[], None), (1400, Wait::NotDelivered));
+        assert_eq!(x11_paste(true, &[], None), (1400, Wait::NotDelivered));
+        // A fetch just before the deadline still counts.
+        assert_eq!(x11_paste(false, &[(1390, 1)], None), (1390, Wait::Done));
+    }
+
+    #[test]
+    fn an_x11_paste_whose_offer_was_taken_over_ends_after_the_grace() {
+        assert_eq!(x11_paste(false, &[], Some(50)), (400, Wait::Done));
+        assert_eq!(x11_paste(true, &[], Some(600)), (600, Wait::Done));
     }
 }

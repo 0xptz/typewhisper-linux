@@ -55,7 +55,10 @@ use crate::shortcuts::{Binding, KeyProblem, NewBinding, ShortcutEvent, Signal};
 const XK_CONTROL_L: u32 = 0xffe3;
 const XK_SHIFT_L: u32 = 0xffe1;
 const XK_V: u32 = 0x76;
-/// Gap between the faked key events, as the portal path keeps.
+/// Gap between the faked key events, so the app in front has taken the
+/// modifiers before V arrives. Apps that follow the modifiers themselves, as
+/// browsers and Java do, are said to miss keys that come back to back; this
+/// is above xdotool's default of 12 ms.
 const KEY_GAP: Duration = Duration::from_millis(20);
 /// The longest [`next_event`] sleeps before it looks at x11rb's queue again.
 const WAKE: Duration = Duration::from_millis(100);
@@ -276,12 +279,17 @@ pub fn press_paste(keys: PasteKeys) -> Result<(), String> {
         held.push(key(XK_SHIFT_L)?);
     }
     let v = key(XK_V)?;
+    // The gap goes before every event but the first: after the last, the
+    // round trip below follows.
+    let first = std::cell::Cell::new(true);
     let fake = |kind: u8, keycode: u8| -> Result<(), String> {
+        if !first.replace(false) {
+            std::thread::sleep(KEY_GAP);
+        }
         connection
             .xtest_fake_input(kind, keycode, CURRENT_TIME, root, 0, 0, 0)
             .map_err(failed)?;
         connection.flush().map_err(failed)?;
-        std::thread::sleep(KEY_GAP);
         Ok(())
     };
     let mut down = Vec::new();
