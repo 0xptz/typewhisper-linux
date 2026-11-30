@@ -10,16 +10,23 @@
 //!    `/usr/lib/typewhisper/plugins`.
 //!
 //! For the same plugin ID the highest version wins; on a tie a system copy wins.
+//!
+//! Each plugin runs in its own process group. When the host stops a plugin,
+//! it kills the whole group, so a wrapper script that starts the real engine
+//! without `exec`, and any helper the plugin started, end with it. A plugin
+//! that leaves its group with `setsid` or `setpgid` escapes this.
 
 use std::cmp::Ordering;
 use std::io::{self, BufReader, BufWriter};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions};
 use serde_json::{Value, json};
 use tw_plugin_protocol::{
     CAPABILITY_SETTINGS, Frame, Manifest, PROTOCOL_VERSION, PluginSettings, SETTINGS_UPDATE,
@@ -329,6 +336,9 @@ impl PluginProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
+            // Its own group, so that stopping it reaches every process it
+            // started; see `kill_group`.
+            .process_group(0)
             .spawn()?;
         let input = BufWriter::new(child.stdin.take().expect("piped stdin"));
         let output = BufReader::new(child.stdout.take().expect("piped stdout"));
@@ -531,17 +541,46 @@ impl Drop for PluginProcess {
             &mut self.input,
             &Frame::Json(json!({"jsonrpc": "2.0", "id": 0, "method": "shutdown"})),
         );
-        // Give the plugin a moment to exit on its own, then make sure it is gone.
+        // Give the plugin a moment to exit on its own, then make sure it and
+        // any helper it started are gone. The plugin is only reaped at the
+        // end, so its ID cannot be reused while the group is signalled.
         let mut child = lock(&self.child);
         for _ in 0..20 {
-            if matches!(child.try_wait(), Ok(Some(_))) {
-                return;
+            if has_exited(&child) {
+                break;
             }
             std::thread::sleep(SHUTDOWN_GRACE / 20);
         }
-        let _ = child.kill();
+        kill_group(&mut child);
         let _ = child.wait();
     }
+}
+
+/// True when the plugin has exited, without reaping it.
+fn has_exited(child: &Child) -> bool {
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    // An error means it was reaped already.
+    !matches!(
+        rustix::process::waitid(WaitId::Pid(Pid::from_child(child)), options),
+        Ok(None)
+    )
+}
+
+/// Kills the plugin's process group, which holds the plugin and every process
+/// it started that did not leave the group. Killing only the plugin would
+/// leave its pipes open in a child of a wrapper script, so a blocked read
+/// would not return.
+///
+/// Call it only before the plugin is reaped: until then its ID, which is the
+/// group's ID, cannot belong to anything else.
+fn kill_group(child: &mut Child) {
+    let group = Pid::from_child(child);
+    // Signalling group 1 would signal every process the user owns.
+    if group != Pid::INIT {
+        let _ = rustix::process::kill_process_group(group, Signal::KILL);
+    }
+    // The plugin itself, should the group be gone.
+    let _ = child.kill();
 }
 
 /// One thread per plugin process that kills the plugin when a deadline passes.
@@ -627,8 +666,9 @@ fn watch(shared: &Shared, child: &Mutex<Child>) {
         state.deadline = None;
         state.fired = true;
         drop(state);
-        // The pipes close with the process, so the blocked read or write returns.
-        let _ = lock(child).kill();
+        // The pipes close once every process that holds them is gone, so the
+        // blocked read or write returns.
+        kill_group(&mut lock(child));
         state = lock(&shared.state);
     }
 }
@@ -904,6 +944,58 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
         let pid = std::fs::read_to_string(plugin.dir.join("pid")).unwrap();
         assert!(!Path::new("/proc").join(pid.trim()).exists());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// True when the process is gone or only waits to be reaped.
+    fn ended(pid: &str) -> bool {
+        let stat = std::fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"));
+        // The state follows the command name in parentheses.
+        stat.map_or(true, |stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('Z'))
+        })
+    }
+
+    #[test]
+    fn stops_a_wrapper_whose_child_keeps_the_output() {
+        let root = temp_root("wrapper");
+        // Without `exec`, and with a command after it, the shell forks `sleep`,
+        // which keeps the output open after the shell is killed.
+        let plugin = fake_plugin(&root, "sleep 30 &\necho $! > helper\nwait\nexit 0", &[]);
+        let limits = Limits {
+            quick: Duration::from_millis(500),
+            ..FAST
+        };
+
+        let started = Instant::now();
+        let result = start_fake(&plugin, &root, limits);
+        assert!(matches!(result, Err(PluginError::TimedOut(m)) if m == "initialize"));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let helper = std::fs::read_to_string(plugin.dir.join("helper")).unwrap();
+        assert!(ended(&helper));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn ends_the_plugins_helpers_on_drop() {
+        let root = temp_root("helpers");
+        let plugin = fake_plugin(
+            &root,
+            // The helper does not hold the pipes, so only the group kill ends it.
+            "sleep 30 </dev/null >/dev/null &\necho $! > helper\n\
+             cat initialize.frame\nexec cat > /dev/null",
+            &[("initialize.frame", response(1, json!({})))],
+        );
+        let (process, _) = start_fake(&plugin, &root, FAST).unwrap();
+        let helper = std::fs::read_to_string(plugin.dir.join("helper")).unwrap();
+        assert!(!ended(&helper));
+        drop(process);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !ended(&helper) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ended(&helper));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -11,3 +11,6 @@ publish.workspace = true
 [dependencies]
 tw-plugin-protocol.workspace = true
 serde_json.workspace = true
+# Signals a plugin's whole process group, so helpers it started end with it.
+# Already in the tree through tw-platform, zbus and x11rb.
+rustix = { version = "1.1.2", default-features = false, features = ["std", "process"] }
