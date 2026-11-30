@@ -97,7 +97,9 @@ cancels, since GNOME keeps only the shortcuts of an app's last session, so a
 second session for Esc would make it forget the hotkeys), on KDE Plasma through
 KGlobalAccel, and on other desktops, Budgie included, through a second portal
 session that holds Esc only while the dictation runs. Advanced asks for the
-extension only on GNOME Shell and only while the hotkeys are bound. A desktop
+extension only on GNOME Shell and only while the hotkeys are bound, and its
+notes on Esc point to the Cancel hotkey only while it has a key; on GNOME
+Shell without one, they say to assign it a key. A desktop
 that does not send the release of a held hotkey, for example because the lock
 screen took the key, costs at most the next press within 3 seconds; changing
 the keys in the desktop's settings counts as releasing a held hotkey. Pausing
