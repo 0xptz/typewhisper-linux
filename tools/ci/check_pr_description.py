@@ -37,9 +37,10 @@ NO_UI_CHANGE = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*No visible UI change\b", re.M)
 LIST_ITEM = re.compile(r" {0,3}(?:[-*+]|\d{1,9}[.)])\s")
 
 # Files that are interface by themselves: GTK Builder and Blueprint files, style sheets,
-# icons and translations. Only shipped folders count, not tools, docs or tests.
+# icons and translations. Only shipped folders count, not tools, docs or tests; the gettext
+# catalogs are in the top-level folder po/.
 UI_RESOURCES = re.compile(r"\.(?:ui|blp|css|svg|po|pot)$")
-SHIPPED = ("crates/", "plugins/", "packaging/", "gnome-shell-extension/")
+SHIPPED = ("crates/", "plugins/", "packaging/", "gnome-shell-extension/", "po/")
 NOT_SHIPPED = re.compile(r"(?:^|/)(?:tests|examples|benches|fixtures)/")
 RUST_VIEW_CODE = re.compile(
     # A widget type, as in gtk::Label::new, adw::ActionRow::builder or a field of that type.
