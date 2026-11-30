@@ -57,7 +57,11 @@ the GlobalShortcuts portal. There the app does without them: it puts the text on
 the clipboard itself, presses the paste keys through the XTEST extension and
 grabs its keys on the X server. Hybrid gets Ctrl+Alt+D and Esc cancels a running
 dictation; the other hotkeys have no key, as the desktop has no settings for
-them. A key that another app holds stays with that app. The open X11 and AppImage
+them. A key that another app holds stays with that app. The keys follow changes
+of the keyboard layout, such as `setxkbmap` or `xmodmap`, and work with Caps Lock,
+Num Lock and Scroll Lock on, whichever modifier the layout puts them on. With
+several layouts, the key is the one that types the letter in the first layout
+that has it, in every layout. The open X11 and AppImage
 items are planned in [docs/x11-2026-11.md](docs/x11-2026-11.md).
 
 ## Layout
