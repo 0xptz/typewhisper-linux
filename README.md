@@ -20,6 +20,13 @@ limited to the field that had the focus when the recording began. Wayland lets n
 app give the focus back to another, so when a different field or window has it by
 then, the text opens in that window instead.
 
+With "Preserve clipboard content" on, the clipboard holds its previous content
+again after the paste, images and other large content up to 32 MB included. An app
+that copies an image often offers it in many formats it encodes on request, such as
+GTK's BMP, TIFF, ICO, WebP and JPEG copies of a screenshot; once the PNG is read,
+those are left out. A format that cannot be read in full in time is left out as a
+whole, so a restored clipboard may lack a rich format, but never holds a damaged one.
+
 Terminals get Ctrl+Shift+V instead of Ctrl+V. The app recognizes them through
 AT-SPI and through the app that the desktop reports as focused: the GNOME Shell
 extension reports it on GNOME, and on KDE Plasma the app loads a small KWin script
