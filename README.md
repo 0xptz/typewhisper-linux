@@ -63,7 +63,9 @@ script while it runs, and loads it again when KWin restarts or starts after the
 app. The Flatpak may not talk to KWin, so on KDE it recognizes only
 terminals that show up in AT-SPI. The app takes these reports, and the entries
 chosen from the extension's menu, only from the extension and from KWin; any
-other program on the session bus is refused.
+other program on the session bus is refused. KWin counts only in a Plasma
+session (`XDG_CURRENT_DESKTOP` names KDE, or `KDE_FULL_SESSION` is set), and
+no longer once its script could not be loaded.
 
 The status menu of the macOS menu bar and the Windows tray opens from a button in
 GNOME's top bar, which the GNOME Shell extension adds. On other desktops, and on

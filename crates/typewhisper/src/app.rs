@@ -786,7 +786,9 @@ async fn reveal_without_status_menu(app: Rc<App>, bus: Option<gio::DBusConnectio
 /// On KDE Plasma, has KWin report the active window, so that terminals without
 /// AT-SPI objects, such as Konsole, are recognized. The script is loaded into
 /// every KWin that owns `org.kde.KWin` while the app runs: also into one that
-/// starts after the app, and into the new one after a restart.
+/// starts after the app, and into the new one after a restart. Only in a
+/// Plasma session, see [`kwin_script::available`]: elsewhere any program
+/// could claim the name and be trusted as KWin.
 fn watch_kwin(app: &Rc<App>, connection: &gio::DBusConnection) {
     if !kwin_script::available() || app.state.borrow().bridge.is_none() {
         return;
@@ -846,7 +848,13 @@ async fn load_kwin_script(
     if let Err(error) = loaded
         && current()
     {
-        app.state.borrow_mut().kwin.failed(generation);
+        // No script of ours runs there, so nothing from it is a report.
+        let mut state = app.state.borrow_mut();
+        if let Some(bridge) = state.bridge.as_ref() {
+            bridge.set_kwin(None);
+        }
+        state.kwin.failed(generation);
+        drop(state);
         eprintln!("typewhisper: KWin does not report the active window: {error}");
     }
 }
