@@ -10,7 +10,11 @@ set -euo pipefail
 version=0.9.3
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 check=false
-[[ ${1:-} == --check ]] && check=true
+case "${1:-}" in
+  "") ;;
+  --check) check=true ;;
+  *) echo "usage: $0 [--check]" >&2; exit 2 ;;
+esac
 
 if ! cargo about --version 2>/dev/null | grep -qx "cargo-about $version"; then
   echo "This needs cargo-about $version:" >&2
@@ -26,6 +30,8 @@ cargo fetch --locked --quiet
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 stale=0
+# A real carriage return: not every sed reads \r in a pattern as one.
+cr=$(printf '\r')
 for entry in crates/typewhisper:typewhisper plugins/parakeet:parakeet plugins/whisper-cpp:whisper-cpp \
   plugins/groq:groq plugins/openai-compatible:openai-compatible; do
   crate=${entry%%:*}
@@ -34,7 +40,7 @@ for entry in crates/typewhisper:typewhisper plugins/parakeet:parakeet plugins/wh
     -c tools/licenses/about.toml tools/licenses/notices.hbs -o "$work/raw.txt"
   # Some license files come with Windows line ends, spaces at line ends and
   # blank lines at the end. They mean nothing, and git diff --check rejects them.
-  sed -e 's/\r$//' -e 's/[[:space:]]*$//' "$work/raw.txt" |
+  sed -e "s/$cr\$//" -e 's/[[:space:]]*$//' "$work/raw.txt" |
     awk '{ line[NR] = $0 } END { n = NR; while (n > 0 && line[n] == "") n--; for (i = 1; i <= n; i++) print line[i] }' \
       > "$work/notices.txt"
   if $check; then
