@@ -19,9 +19,8 @@ under /usr/lib/typewhisper/lib satisfy their own part.
 `repo` builds the packages that set up TypeWhisper's package repositories:
 typewhisper-archive-keyring (.deb) and typewhisper-repo (.rpm). They hold only
 fixed files: the public key and the repository definitions from
-packaging/repo/. `check-key` refuses the placeholder that stands in for the
-key until TypeWhisper's real key is committed, private keys, and anything but
-valid public keys, and prints their fingerprints.
+packaging/repo/. `check-key` refuses a file without a public key, private
+keys, and anything but valid public keys, and prints their fingerprints.
 """
 import argparse
 import json
@@ -52,6 +51,9 @@ ARCHITECTURES = {"x86_64": "amd64", "aarch64": "arm64"}
 RELEASE = os.environ.get("PACKAGE_RELEASE", "1")
 
 KEY = REPO / "packaging/repo/typewhisper-archive-keyring.asc"
+# Where the repository packages install the key.
+DEB_KEYRING = "/usr/share/keyrings/typewhisper-archive-keyring.asc"
+RPM_KEY = "/etc/pki/rpm-gpg/RPM-GPG-KEY-typewhisper"
 # Raise it with every change to the key or the repository definitions.
 REPO_PACKAGE_VERSION = "1.0.0"
 PUBLIC_KEY_BEGIN = "-----BEGIN PGP PUBLIC KEY BLOCK-----"
@@ -311,7 +313,7 @@ def repo(args):
     definitions = REPO / "packaging/repo"
     repo_package(
         "typewhisper-archive-keyring", "deb", key, {
-            "key": ["/usr/share/keyrings/typewhisper-archive-keyring.asc"],
+            "key": [DEB_KEYRING],
             "config": {"/etc/apt/sources.list.d/typewhisper.sources": definitions / "typewhisper.sources"},
         },
         "TypeWhisper's package repository for apt\n"
@@ -319,7 +321,7 @@ def repo(args):
         "and to check them with TypeWhisper's OpenPGP key.", args.out)
     repo_package(
         "typewhisper-repo", "rpm", key, {
-            "key": ["/etc/pki/rpm-gpg/RPM-GPG-KEY-typewhisper"],
+            "key": [RPM_KEY],
             "config": {
                 "/etc/yum.repos.d/typewhisper.repo": definitions / "dnf/typewhisper.repo",
                 "/etc/zypp/repos.d/typewhisper.repo": definitions / "zypp/typewhisper.repo",
