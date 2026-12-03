@@ -78,13 +78,16 @@ from the status menu frees their keys until they are resumed.
 | `plugins/assemblyai` | AssemblyAI's speech to text, as a plugin process |
 | `plugins/cohere` | Cohere Transcribe, as a plugin process |
 | `plugins/deepgram` | Deepgram's Nova models, as a plugin process |
+| `plugins/elevenlabs` | ElevenLabs' Scribe models, as a plugin process |
 | `plugins/gemini` | Google's Gemini Transcribe, as a plugin process |
 | `plugins/gladia` | Gladia's speech to text, as a plugin process |
 | `plugins/groq` | Groq's hosted Whisper models, as a plugin process |
+| `plugins/mistral` | Mistral's Voxtral transcription models, as a plugin process |
 | `plugins/openai` | OpenAI's transcription models, such as GPT Transcribe, as a plugin process |
 | `plugins/openrouter` | Speech to text models of OpenRouter's providers, such as Whisper and Chirp, as a plugin process |
 | `plugins/openai-compatible` | Any server with OpenAI's API (LM Studio, Ollama, vLLM, OpenAI, Azure): transcription in batch or over the Realtime WebSocket, and language models |
 | `plugins/speechmatics` | Speechmatics' batch speech to text, as a plugin process |
+| `plugins/xai` | xAI's Grok speech to text, as a plugin process |
 | `gnome-shell-extension` | Indicator overlay, status menu and focused-app reporting on GNOME |
 | `packaging` | Flatpak manifests, `.deb` and `.rpm` packages, desktop file, AppStream metadata |
 | `tools` | Headless VM sessions, probes for portal behaviour, Flatpak helpers |
@@ -149,9 +152,9 @@ target/release/typewhisper
 ```
 
 The script builds the release, installs a `.desktop` file that points at it and
-copies the Parakeet, Whisper, AssemblyAI, Cohere, Deepgram, Gemini, Gladia, Groq,
-OpenAI, OpenAI-compatible, OpenRouter and Speechmatics plugins to
-`~/.local/share/typewhisper/plugins`. The desktop portals refuse an app ID
+copies the Parakeet, Whisper, AssemblyAI, Cohere, Deepgram, ElevenLabs, Gemini,
+Gladia, Groq, Mistral, OpenAI, OpenAI-compatible, OpenRouter, Speechmatics and
+xAI plugins to `~/.local/share/typewhisper/plugins`. The desktop portals refuse an app ID
 without a matching `.desktop` file. In the window, set up the hotkeys, allow
 typing (on GNOME, switch on "Allow Remote Interaction" in the dialog) and
 download the speech model. Under Engine, pick Whisper and one of its models to
@@ -182,13 +185,16 @@ manifests in `packaging/flatpak/`:
 | `com.typewhisper.TypeWhisper.Plugin.AssemblyAI` | AssemblyAI's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.Cohere` | Cohere's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.Deepgram` | Deepgram's cloud |
+| `com.typewhisper.TypeWhisper.Plugin.ElevenLabs` | ElevenLabs' cloud |
 | `com.typewhisper.TypeWhisper.Plugin.Gemini` | Google's Gemini API |
 | `com.typewhisper.TypeWhisper.Plugin.Gladia` | Gladia's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.Groq` | Groq's cloud |
+| `com.typewhisper.TypeWhisper.Plugin.Mistral` | Mistral's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.OpenAI` | OpenAI's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.OpenAICompatible` | A server with OpenAI's API, such as LM Studio |
 | `com.typewhisper.TypeWhisper.Plugin.OpenRouter` | The speech to text models on OpenRouter |
 | `com.typewhisper.TypeWhisper.Plugin.Speechmatics` | Speechmatics' cloud |
+| `com.typewhisper.TypeWhisper.Plugin.XAI` | xAI's cloud |
 
 An add-on runs with the app's permissions, so the cloud engines use its network
 access and keep their API keys in its keyring. A Flatpak build cannot tune

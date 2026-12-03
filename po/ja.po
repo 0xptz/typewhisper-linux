@@ -2054,7 +2054,7 @@ msgstr "デスクトップのキーボード設定で別のショートカット
 msgid "Native"
 msgstr "ネイティブ"
 
-#: crates/typewhisper/src/pages/advanced.rs
+#: crates/typewhisper/src/pages/advanced.rs plugins/elevenlabs/manifest.json
 msgid "Automatic"
 msgstr "自動"
 
@@ -4282,6 +4282,38 @@ msgstr "既定の言語"
 msgid "Cohere Transcribe cannot detect the spoken language. Dictations without a chosen language use this one."
 msgstr "Cohere Transcribe は話されている言語を判別できません。言語を選んでいないディクテーションにはこの言語を使います。"
 
+#: plugins/elevenlabs/manifest.json
+msgid "Clean transcript"
+msgstr "クリーンな文字起こし"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Remove filler words and false starts."
+msgstr "フィラーワードと言い直しを除去します。"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Audio events"
+msgstr "音声イベント"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Include events such as laughter in the transcript."
+msgstr "笑い声などのイベントを文字起こしに含めます。"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Speaker count"
+msgstr "話者数"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Expected speakers in the recording."
+msgstr "録音に含まれると想定される話者の数。"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Dictionary terms"
+msgstr "辞書の用語"
+
+#: plugins/elevenlabs/manifest.json
+msgid "Use the dictionary terms to improve recognition."
+msgstr "辞書の用語を使って認識精度を高めます。"
+
 #: plugins/gemini/manifest.json
 msgid "Transcription mode"
 msgstr "文字起こしモード"
@@ -4362,6 +4394,10 @@ msgstr "Cohere によるクラウド音声認識"
 msgid "Cloud speech recognition with Deepgram"
 msgstr "Deepgram によるクラウド音声認識"
 
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.ElevenLabs.metainfo.xml.in
+msgid "Cloud speech recognition with ElevenLabs"
+msgstr "ElevenLabs によるクラウド音声認識"
+
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Gemini.metainfo.xml.in
 msgid "Cloud speech recognition with Gemini"
 msgstr "Gemini によるクラウド音声認識"
@@ -4373,6 +4409,10 @@ msgstr "Gladia によるクラウド音声認識"
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Groq.metainfo.xml.in
 msgid "Cloud speech recognition with Whisper on Groq"
 msgstr "Groq 上の Whisper によるクラウド音声認識"
+
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Mistral.metainfo.xml.in
+msgid "Cloud speech recognition with Mistral"
+msgstr "Mistral によるクラウド音声認識"
 
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.OpenAI.metainfo.xml.in
 msgid "Cloud speech recognition with OpenAI"
@@ -4389,3 +4429,7 @@ msgstr "OpenRouter によるクラウド音声認識"
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Speechmatics.metainfo.xml.in
 msgid "Cloud speech recognition with Speechmatics"
 msgstr "Speechmatics によるクラウド音声認識"
+
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.XAI.metainfo.xml.in
+msgid "Cloud speech recognition with xAI"
+msgstr "xAI によるクラウド音声認識"
