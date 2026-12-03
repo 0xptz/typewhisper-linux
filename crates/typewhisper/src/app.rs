@@ -1,6 +1,7 @@
 //! The app: the settings window, the hotkeys, and the flow from recording to
 //! transcription to insertion.
 
+mod appearance;
 mod discover;
 mod feedback;
 mod files;
@@ -55,6 +56,7 @@ use crate::launch::{self, Destination};
 use crate::output::{self, Delivery, Preferences, ReviewReason, Target};
 use crate::overlay::Overlay;
 use crate::pages::advanced::{AdvancedPage, EscapeNote};
+use crate::pages::appearance::AppearancePage;
 use crate::pages::dictation::DictationPage;
 use crate::pages::discover::DiscoverPage;
 use crate::pages::file_transcription::FileTranscriptionPage;
@@ -90,8 +92,6 @@ const CLOUD_MODEL_SUMMARY: &str = n_("Runs in the cloud with your API key.");
 const SERVER_SUMMARY: &str = n_("Runs on a server of your choice.");
 /// The macOS plugins' setting for the model a cloud engine uses.
 const SELECTED_PLUGIN_MODEL: &str = "selectedModel";
-/// How long the indicator keeps the result of a dictation on screen.
-const INSERTED_FEEDBACK: Duration = Duration::from_millis(900);
 /// Long enough to read "Copied to clipboard".
 const COPIED_FEEDBACK: Duration = Duration::from_secs(2);
 const ERROR_FEEDBACK: Duration = Duration::from_secs(3);
@@ -133,6 +133,7 @@ struct Ui {
     window: Rc<SettingsWindow>,
     home: HomePage,
     general: GeneralPage,
+    appearance: AppearancePage,
     dictation: DictationPage,
     recovery: RecoveryPage,
     hotkeys: HotkeysPage,
@@ -283,6 +284,8 @@ struct App {
     discover: RefCell<discover::Discover>,
     /// Downloads, updates and removals of the plugins from the catalog.
     installer: RefCell<installer::Installer>,
+    /// The indicator as the user set it on Appearance.
+    appearance: RefCell<appearance::Appearance>,
     /// The files on File Transcription and the batch that transcribes them.
     files: RefCell<files::Files>,
     /// History and the usage statistics.
@@ -499,6 +502,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
         feedback: RefCell::new(feedback::Feedback::new()),
         discover: RefCell::new(discover::Discover::new()),
         installer: RefCell::new(installer::Installer::new()),
+        appearance: RefCell::new(appearance::Appearance::new()),
         files: RefCell::default(),
         usage: usage::Usage::new(&data_dir),
     });
@@ -544,7 +548,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
                 .borrow_mut()
                 .set_integer(settings::MODEL_AUTO_UNLOAD_SECONDS, choice.value());
             if let Err(error) = saved {
-                app.toast(&tr_with(
+                app.notice(&tr_with(
                     "The setting could not be saved: {error}",
                     &[("error", &error.to_string())],
                 ));
@@ -660,7 +664,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
             let mode = app.ui.dictation.output_mode();
             let saved = Preferences::save_mode(&mut app.settings.borrow_mut(), mode);
             if let Err(error) = saved {
-                app.toast(&tr_with(
+                app.notice(&tr_with(
                     "The setting could not be saved: {error}",
                     &[("error", &error.to_string())],
                 ));
@@ -696,7 +700,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
                     .borrow_mut()
                     .set_strings(settings::TERMINAL_APPS, app_ids);
                 if let Err(error) = saved {
-                    app.toast(&tr_with(
+                    app.notice(&tr_with(
                         "The setting could not be saved: {error}",
                         &[("error", &error.to_string())],
                     ));
@@ -747,6 +751,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     let defer_load = app.auto_unload() != AutoUnload::Never;
     app.request(Request::Start { defer_load });
     general::start(&app);
+    appearance::start(&app);
     files::start(&app);
     discover::start(&app, restart_page);
     add_show_page(&app);
@@ -865,7 +870,7 @@ fn bind_setting(app: &Rc<App>, row: &adw::SwitchRow, key: &'static str, default:
         move |row| {
             let saved = app.settings.borrow_mut().set_bool(key, row.is_active());
             if let Err(error) = saved {
-                app.toast(&tr_with(
+                app.notice(&tr_with(
                     "The setting could not be saved: {error}",
                     &[("error", &error.to_string())],
                 ));
@@ -893,6 +898,7 @@ pub fn activate(application: &adw::Application) {
 fn build_ui(application: &adw::Application) -> Ui {
     let home = HomePage::new();
     let general = GeneralPage::new();
+    let appearance = AppearancePage::new();
     let dictation = DictationPage::new();
     let recovery = RecoveryPage::new();
     let hotkeys = HotkeysPage::new();
@@ -906,6 +912,7 @@ fn build_ui(application: &adw::Application) -> Ui {
         &[
             (window::HOME, home.page.clone().upcast()),
             (window::GENERAL, general.page.clone().upcast()),
+            (window::APPEARANCE, appearance.page.clone().upcast()),
             (window::DICTATION, dictation.page.clone().upcast()),
             (window::RECOVERY, recovery.page.clone().upcast()),
             (window::HOTKEYS, hotkeys.page.clone().upcast()),
@@ -920,6 +927,7 @@ fn build_ui(application: &adw::Application) -> Ui {
         window,
         home,
         general,
+        appearance,
         dictation,
         recovery,
         hotkeys,
@@ -996,12 +1004,33 @@ impl App {
         }
     }
 
+    /// A toast in the window, for news of work the app does on its own, such
+    /// as a search for plugins or a microphone that comes or goes. It waits
+    /// in the window until the user looks.
     fn toast(&self, text: &str) {
         self.ui.window.toast(text);
     }
 
-    fn toast_long(&self, text: &str) {
+    /// A toast in the window, and the notice card while the window is not
+    /// in front: for what the user did, such as a dictation, a copy, a file
+    /// transcription or the installation of a plugin, and for what failed of
+    /// it. The user may be elsewhere then, as with a hotkey or the status
+    /// menu, or while a download runs.
+    fn notice(&self, text: &str) {
+        self.ui.window.toast(text);
+        appearance::notice(self, text, false);
+    }
+
+    fn notice_long(&self, text: &str) {
         self.ui.window.toast_long(text);
+        appearance::notice(self, text, true);
+    }
+
+    /// A notice whose toast has a button that runs `pressed`. The card has
+    /// no buttons, as it takes no clicks; it stays as long as the toast.
+    fn notice_with_button(&self, text: &str, button: &str, pressed: impl Fn() + 'static) {
+        self.ui.window.toast_with_button(text, button, pressed);
+        appearance::notice(self, text, true);
     }
 
     /// Dictation always shows the access row, Home while access is missing.
@@ -1014,17 +1043,12 @@ impl App {
         [&self.ui.hotkeys.notice, &self.ui.home.shortcut]
     }
 
-    /// Sends a state to the indicator; `idle` hides it. The GNOME Shell
-    /// extension draws it from the bus signal, the overlay on other desktops.
+    /// Sends a state to the indicator; `idle` hides it, unless it always
+    /// shows. The GNOME Shell extension draws it from the bus signal, the
+    /// overlay on other desktops, as Appearance sets it.
     fn indicator(&self, state: &str, text: &str) {
-        let mut app_state = self.state.borrow_mut();
-        app_state.indicator_generation += 1;
-        if let Some(bridge) = app_state.bridge.as_ref() {
-            bridge.set_state(state, text);
-        }
-        if let Some(overlay) = app_state.overlay.as_ref() {
-            overlay.set_state(state, text);
-        }
+        self.state.borrow_mut().indicator_generation += 1;
+        appearance::show_state(self, state, text);
     }
 
     /// Sends the input level, from 0 to 1, to the indicator's waveform.
@@ -1041,6 +1065,10 @@ impl App {
     /// Shows a result in the indicator and hides it after `duration`, unless
     /// another state has replaced it by then.
     fn indicator_feedback(self: &Rc<Self>, state: &str, text: &str, duration: Duration) {
+        if duration.is_zero() {
+            self.indicator("idle", "");
+            return;
+        }
         self.indicator(state, text);
         let generation = self.state.borrow().indicator_generation;
         let app = Rc::clone(self);
@@ -1054,7 +1082,8 @@ impl App {
     /// Reports a failed dictation where the user is looking: in the indicator
     /// and, for when the window is open, as a toast.
     fn dictation_failed(self: &Rc<Self>, text: &str) {
-        self.toast(text);
+        // The indicator shows it, so the notice card does not.
+        self.ui.window.toast(text);
         self.indicator_feedback("error", text, ERROR_FEEDBACK);
         feedback::play(self, SoundEvent::Error);
     }
@@ -1149,7 +1178,7 @@ impl App {
                 .borrow_mut()
                 .set_bool(settings::DICTATION_HOTKEYS_PAUSED, paused);
             if let Err(error) = result {
-                self.toast(&tr_with(
+                self.notice(&tr_with(
                     "The setting could not be saved: {error}",
                     &[("error", &error.to_string())],
                 ));
@@ -1591,7 +1620,7 @@ impl App {
             json!(model),
         );
         if let Err(error) = saved {
-            self.toast(&tr_with(
+            self.notice(&tr_with(
                 "The setting could not be saved: {error}",
                 &[("error", &error.to_string())],
             ));
@@ -1886,6 +1915,7 @@ fn show_status_menu(app: &Rc<App>) {
             app.show_tray(!shown);
             app.refresh_escape_note();
             app.refresh_cancel_key();
+            appearance::extension_changed(&app);
         }
     ));
 }
@@ -2177,7 +2207,11 @@ fn paste_last_transcription(app: &Rc<App>) {
             app.refresh_picker_sensitivity();
             app.refresh_status_menu();
             match inserted {
-                Ok(()) => app.indicator_feedback("inserting", &tr("Inserted"), INSERTED_FEEDBACK),
+                Ok(()) => app.indicator_feedback(
+                    "inserting",
+                    &tr("Inserted"),
+                    appearance::result_duration(&app),
+                ),
                 Err(error) => app.dictation_failed(&error),
             }
         }
@@ -2689,7 +2723,7 @@ fn set_plugin_enabled(app: &Rc<App>, id: &str, enabled: bool) {
         Value::Bool(enabled),
     );
     if let Err(error) = saved {
-        app.toast(&tr_with(
+        app.notice(&tr_with(
             "The setting could not be saved: {error}",
             &[("error", &error.to_string())],
         ));
@@ -2760,7 +2794,7 @@ fn save_plugin_setting(app: &App, plugin: &str, key: &str, value: Value) {
         .set_plugin_value(plugin, key, value);
     match saved {
         Ok(()) => app.request(Request::SettingsChanged(plugin.to_owned())),
-        Err(error) => app.toast(&tr_with(
+        Err(error) => app.notice(&tr_with(
             "The setting could not be saved: {error}",
             &[("error", &error.to_string())],
         )),
@@ -2830,7 +2864,7 @@ fn read_api_key(app: &Rc<App>, engine: &str) {
                             group.read_failed();
                         }
                     }
-                    app.toast(&tr_with(
+                    app.notice(&tr_with(
                         "The keyring could not be read: {error}",
                         &[("error", &error.to_string())],
                     ));
@@ -3070,7 +3104,7 @@ fn configure_hotkeys(app: &Rc<App>) {
         app,
         async move {
             if let Err(error) = session.configure(token).await {
-                app.toast(&error.to_string());
+                app.notice(&error.to_string());
             }
             glib::timeout_add_local_once(CONFIGURE_PAUSE, move || {
                 app.configuring.set(false);
@@ -3196,7 +3230,7 @@ async fn approve_typing(app: Rc<App>) {
         access.button.set_sensitive(false);
     }
     if let Err(error) = inserter.approve().await {
-        app.toast(&error.to_string());
+        app.notice(&error.to_string());
     }
     for access in app.access_rows() {
         access.button.set_sensitive(true);
@@ -3250,6 +3284,11 @@ fn apply_setup(app: &Rc<App>, effects: Vec<Effect<Plugin>>) {
             Effect::Pickers => pickers = true,
             Effect::EngineStarting(engine) => app.expect_api_key(&engine),
             Effect::SaveEngine(id) => save_choice(app, settings::SELECTED_ENGINE, &id),
+            Effect::ReplaceEngine(id) => {
+                if let Err(text) = save_string(app, settings::SELECTED_ENGINE, &id) {
+                    app.toast(&text);
+                }
+            }
             Effect::SaveModel {
                 model,
                 plugin_engine,
@@ -3261,13 +3300,13 @@ fn apply_setup(app: &Rc<App>, effects: Vec<Effect<Plugin>>) {
             }
             Effect::KeySaved { engine, key } => {
                 app.show_api_key(&engine, key.as_deref());
-                app.toast(&if key.is_some() {
+                app.notice(&if key.is_some() {
                     tr("API key saved.")
                 } else {
                     tr("API key removed.")
                 });
             }
-            Effect::KeyFailed(error) => app.toast(&error),
+            Effect::KeyFailed(error) => app.notice(&error),
         }
     }
     if pickers {
@@ -3391,15 +3430,22 @@ async fn start_plugin(app: &App, engine: InstalledPlugin) -> Result<Started<Plug
     })
 }
 
-/// Saves a setting the user chose; a failure shows as a toast.
+/// Saves a setting the user chose; a failure is a notice.
 fn save_choice(app: &App, key: &str, value: &str) {
+    if let Err(text) = save_string(app, key, value) {
+        app.notice(&text);
+    }
+}
+
+/// Saves a setting, or says why it could not be saved.
+fn save_string(app: &App, key: &str, value: &str) -> Result<(), String> {
     let saved = app.settings.borrow_mut().set_string(key, value);
-    if let Err(error) = saved {
-        app.toast(&tr_with(
+    saved.map_err(|error| {
+        tr_with(
             "The setting could not be saved: {error}",
             &[("error", &error.to_string())],
-        ));
-    }
+        )
+    })
 }
 
 /// Asks for the engine at `index` of the picker. The setup stops the running
@@ -3677,7 +3723,7 @@ fn start_recording(app: &Rc<App>) {
         if busy {
             // The indicator already shows the running dictation. Error feedback
             // would replace it and hide it before the text is inserted.
-            app.toast(&text);
+            app.notice(&text);
         } else {
             app.dictation_failed(&text);
         }
@@ -3993,7 +4039,11 @@ fn stop_recording(app: Rc<App>) {
         }
         match outcome {
             Ok((Delivered::Inserted, _)) => {
-                app.indicator_feedback("inserting", &tr("Inserted"), INSERTED_FEEDBACK);
+                app.indicator_feedback(
+                    "inserting",
+                    &tr("Inserted"),
+                    appearance::result_duration(&app),
+                );
             }
             Ok((Delivered::Copied, _)) => {
                 app.indicator_feedback("copied", &tr("Copied to clipboard"), COPIED_FEEDBACK);
@@ -4202,7 +4252,7 @@ fn start_recovery(app: &Rc<App>) {
                     previous.value(),
                 );
                 app.ui.recovery.show_retention(previous);
-                app.toast(&tr_with(
+                app.notice(&tr_with(
                     "The setting could not be saved: {error}",
                     &[("error", &error.to_string())],
                 ));
@@ -4268,7 +4318,7 @@ async fn discard_all_recoveries(app: Rc<App>) {
 fn discard_recoveries(app: &App, paths: &[PathBuf]) {
     let removed = app.recovery.borrow().discard(paths);
     if let Err(error) = removed {
-        app.toast(&tr_with(
+        app.notice(&tr_with(
             "A recording could not be deleted: {error}",
             &[("error", &error.to_string())],
         ));
@@ -4354,7 +4404,7 @@ fn transcribe_recovery(app: &Rc<App>, path: PathBuf) {
             Err(CallError::Lost) => Some(tr("The speech model stopped unexpectedly.")),
         };
         if let Some(error) = error {
-            app.toast(&error);
+            app.notice(&error);
             app.state.borrow_mut().recovery_errors.insert(path, error);
         }
         app.refresh_recovery();
@@ -4409,7 +4459,7 @@ fn bind_silence_stop(app: &Rc<App>) {
                     .borrow_mut()
                     .set_number(settings::TOGGLE_SILENCE_STOP_DURATION, duration);
                 if let Err(error) = saved {
-                    app.toast(&tr_with(
+                    app.notice(&tr_with(
                         "The setting could not be saved: {error}",
                         &[("error", &error.to_string())],
                     ));
