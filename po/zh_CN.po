@@ -4266,6 +4266,22 @@ msgstr "默认语言"
 msgid "Cohere Transcribe cannot detect the spoken language. Dictations without a chosen language use this one."
 msgstr "Cohere Transcribe 无法识别所说的语言。未选择语言的听写会使用此语言。"
 
+#: plugins/gemini/manifest.json
+msgid "Transcription mode"
+msgstr "转录模式"
+
+#: plugins/gemini/manifest.json
+msgid "Verbatim keeps filler words, repetitions and self-corrections. Smart cleans up and formats the text."
+msgstr "逐字模式保留语气词、重复内容和说话时的改口。智能模式会整理文本并调整格式。"
+
+#: plugins/gemini/manifest.json
+msgid "Verbatim"
+msgstr "逐字"
+
+#: plugins/gemini/manifest.json
+msgid "Smart"
+msgstr "智能"
+
 #: plugins/openai/manifest.json
 msgid "Transcription Context"
 msgstr "转录上下文"
@@ -4309,6 +4325,10 @@ msgstr "通过 Cohere 进行云端语音识别"
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Deepgram.metainfo.xml.in
 msgid "Cloud speech recognition with Deepgram"
 msgstr "通过 Deepgram 进行云端语音识别"
+
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Gemini.metainfo.xml.in
+msgid "Cloud speech recognition with Gemini"
+msgstr "通过 Gemini 进行云端语音识别"
 
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Groq.metainfo.xml.in
 msgid "Cloud speech recognition with Whisper on Groq"

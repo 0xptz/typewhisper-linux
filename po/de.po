@@ -4269,6 +4269,22 @@ msgstr "Standardsprache"
 msgid "Cohere Transcribe cannot detect the spoken language. Dictations without a chosen language use this one."
 msgstr "Cohere Transcribe kann die gesprochene Sprache nicht erkennen. Diktate ohne gewählte Sprache nutzen diese."
 
+#: plugins/gemini/manifest.json
+msgid "Transcription mode"
+msgstr "Transkriptionsmodus"
+
+#: plugins/gemini/manifest.json
+msgid "Verbatim keeps filler words, repetitions and self-corrections. Smart cleans up and formats the text."
+msgstr "Wortgetreu behält Füllwörter, Wiederholungen und Selbstkorrekturen bei. Smart bereinigt und formatiert den Text."
+
+#: plugins/gemini/manifest.json
+msgid "Verbatim"
+msgstr "Wortgetreu"
+
+#: plugins/gemini/manifest.json
+msgid "Smart"
+msgstr "Smart"
+
 #: plugins/openai/manifest.json
 msgid "Transcription Context"
 msgstr "Transkriptionskontext"
@@ -4312,6 +4328,10 @@ msgstr "Cloud-Spracherkennung mit Cohere"
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Deepgram.metainfo.xml.in
 msgid "Cloud speech recognition with Deepgram"
 msgstr "Cloud-Spracherkennung mit Deepgram"
+
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Gemini.metainfo.xml.in
+msgid "Cloud speech recognition with Gemini"
+msgstr "Cloud-Spracherkennung mit Gemini"
 
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Groq.metainfo.xml.in
 msgid "Cloud speech recognition with Whisper on Groq"

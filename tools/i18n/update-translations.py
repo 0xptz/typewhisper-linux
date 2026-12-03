@@ -56,6 +56,7 @@ PACKAGING = [
     "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Whisper.metainfo.xml.in",
     "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Cohere.metainfo.xml.in",
     "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Deepgram.metainfo.xml.in",
+    "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Gemini.metainfo.xml.in",
     "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Groq.metainfo.xml.in",
     "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.OpenAI.metainfo.xml.in",
     "packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.OpenAICompatible.metainfo.xml.in",

@@ -77,6 +77,7 @@ from the status menu frees their keys until they are resumed.
 | `plugins/whisper-cpp` | OpenAI Whisper through whisper.cpp, as a plugin process |
 | `plugins/cohere` | Cohere Transcribe, as a plugin process |
 | `plugins/deepgram` | Deepgram's Nova models, as a plugin process |
+| `plugins/gemini` | Google's Gemini Transcribe, as a plugin process |
 | `plugins/groq` | Groq's hosted Whisper models, as a plugin process |
 | `plugins/openai` | OpenAI's transcription models, such as GPT Transcribe, as a plugin process |
 | `plugins/openrouter` | Speech to text models of OpenRouter's providers, such as Whisper and Chirp, as a plugin process |
@@ -145,7 +146,7 @@ target/release/typewhisper
 ```
 
 The script builds the release, installs a `.desktop` file that points at it and
-copies the Parakeet, Whisper, Cohere, Deepgram, Groq, OpenAI, OpenAI-compatible and
+copies the Parakeet, Whisper, Cohere, Deepgram, Gemini, Groq, OpenAI, OpenAI-compatible and
 OpenRouter plugins to `~/.local/share/typewhisper/plugins`. The desktop portals refuse an app ID
 without a matching `.desktop` file. In the window, set up the hotkeys, allow
 typing (on GNOME, switch on "Allow Remote Interaction" in the dialog) and
@@ -176,6 +177,7 @@ manifests in `packaging/flatpak/`:
 | `com.typewhisper.TypeWhisper.Plugin.Whisper` | Whisper through whisper.cpp, on this computer |
 | `com.typewhisper.TypeWhisper.Plugin.Cohere` | Cohere's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.Deepgram` | Deepgram's cloud |
+| `com.typewhisper.TypeWhisper.Plugin.Gemini` | Google's Gemini API |
 | `com.typewhisper.TypeWhisper.Plugin.Groq` | Groq's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.OpenAI` | OpenAI's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.OpenAICompatible` | A server with OpenAI's API, such as LM Studio |
