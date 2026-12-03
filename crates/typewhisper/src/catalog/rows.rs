@@ -315,6 +315,7 @@ mod tests {
                 "Gemini: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Gemini",
                 "NVIDIA Canary: NeedsNewerApp { min_host_version: Some(Version([1, 0, 0])) }",
                 "OpenAI: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.OpenAI",
+                "OpenRouter: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.OpenRouter",
                 "Qwen3 ASR: Architecture",
                 "Supertonic: PackageForm",
                 "Webhook: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Webhook",
@@ -325,7 +326,7 @@ mod tests {
             Counts {
                 installed: 4,
                 updates: 1,
-                available: 6
+                available: 7
             }
         );
     }
@@ -491,7 +492,7 @@ mod tests {
         // Functions in the app's words and the catalog's; the author.
         assert_eq!(shown(&search("nachbearb"), "de"), ["Filler Words"]);
         assert_eq!(shown(&search("post-proc"), "de"), ["Filler Words"]);
-        assert_eq!(shown(&search("typewhisper"), "en").len(), 14);
+        assert_eq!(shown(&search("typewhisper"), "en").len(), 15);
         assert_eq!(shown(&search("anthropic"), "en"), ["Claude"]);
     }
 
