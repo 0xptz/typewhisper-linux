@@ -219,6 +219,10 @@ jobs:
         run: >
           flatpak-builder --install --force-clean --disable-rofiles-fuse
           build-dir-whisper-cpp packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Whisper.json
+      - name: Build and install the AssemblyAI add-on
+        run: >
+          flatpak-builder --install --force-clean --disable-rofiles-fuse
+          build-dir-assemblyai packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.AssemblyAI.json
       - name: Build and install the Cohere add-on
         run: >
           flatpak-builder --install --force-clean --disable-rofiles-fuse
@@ -231,6 +235,10 @@ jobs:
         run: >
           flatpak-builder --install --force-clean --disable-rofiles-fuse
           build-dir-gemini packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Gemini.json
+      - name: Build and install the Gladia add-on
+        run: >
+          flatpak-builder --install --force-clean --disable-rofiles-fuse
+          build-dir-gladia packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Gladia.json
       - name: Build and install the Groq add-on
         run: >
           flatpak-builder --install --force-clean --disable-rofiles-fuse
@@ -247,6 +255,10 @@ jobs:
         run: >
           flatpak-builder --install --force-clean --disable-rofiles-fuse
           build-dir-openrouter packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.OpenRouter.json
+      - name: Build and install the Speechmatics add-on
+        run: >
+          flatpak-builder --install --force-clean --disable-rofiles-fuse
+          build-dir-speechmatics packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Speechmatics.json
       - name: Start the plugins inside the app's sandbox
         # The Whisper add-on's executable picks one of its builds; each must start.
         run: |
@@ -265,18 +277,21 @@ jobs:
           for variant in $variants; do
             smoke "$whisper" "$whisper/libexec/tw-plugin-whisper-cpp-$variant"
           done
+          smoke /app/plugins/AssemblyAI/com.typewhisper.assemblyai
           smoke /app/plugins/Cohere/com.typewhisper.cohere
           smoke /app/plugins/Deepgram/com.typewhisper.deepgram
           smoke /app/plugins/Gemini/com.typewhisper.gemini
+          smoke /app/plugins/Gladia/com.typewhisper.gladia
           smoke /app/plugins/Groq/com.typewhisper.groq
           smoke /app/plugins/OpenAI/com.typewhisper.openai
           smoke /app/plugins/OpenAICompatible/com.typewhisper.openai-compatible
           smoke /app/plugins/OpenRouter/com.typewhisper.openrouter
+          smoke /app/plugins/Speechmatics/com.typewhisper.speechmatics
       - name: Pack the plugins as catalog ZIPs and start them in the bare runtime
         # As the release workflow does. The app unpacks a ZIP outside /app, so
         # the plugin must not need anything of the app or its add-on.
         run: |
-          for slug in parakeet whisper-cpp cohere deepgram gemini groq openai openai-compatible openrouter; do
+          for slug in parakeet whisper-cpp assemblyai cohere deepgram gemini gladia groq openai openai-compatible openrouter speechmatics; do
             zip=$(python3 tools/catalog/plugin_release.py pack "$slug" "build-dir-$slug" zips)
             tools/catalog/test-plugin-zip.sh "$zip"
           done

@@ -308,16 +308,19 @@ mod tests {
         assert_eq!(
             table(&rows),
             [
+                "AssemblyAI: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.AssemblyAI",
                 "Claude: restart",
                 "Cohere: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Cohere",
                 "Deepgram: DownloadsDisabled",
                 "File Memory: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.FileMemory",
                 "Filler Words: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.FillerWords",
                 "Gemini: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Gemini",
+                "Gladia: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Gladia",
                 "NVIDIA Canary: NeedsNewerApp { min_host_version: Some(Version([1, 0, 0])) }",
                 "OpenAI: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.OpenAI",
                 "OpenRouter: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.OpenRouter",
                 "Qwen3 ASR: Architecture",
+                "Speechmatics: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Speechmatics",
                 "Supertonic: PackageForm",
                 "Webhook: add-on: flatpak install --user com.typewhisper.TypeWhisper.Plugin.Webhook",
             ]
@@ -327,7 +330,7 @@ mod tests {
             Counts {
                 installed: 4,
                 updates: 1,
-                available: 8
+                available: 11
             }
         );
     }
@@ -348,15 +351,16 @@ mod tests {
         let rows = rows(&catalog, &context);
         let offers: Vec<_> = rows.iter().map(|r| r.offer.clone()).collect();
         assert_eq!(
-            offers[..4],
+            offers[..5],
             [
+                Offer::Command("sudo dnf install typewhisper-plugin-assemblyai".into()),
                 Offer::Command("sudo dnf install typewhisper-plugin-claude".into()),
                 Offer::Command("sudo dnf install typewhisper-plugin-cohere".into()),
                 Offer::Command("sudo dnf install typewhisper-plugin-deepgram".into()),
                 Offer::Unavailable(Unavailable::PackageForm),
             ]
         );
-        assert_eq!(rows[3].entry.name, "File Memory");
+        assert_eq!(rows[4].entry.name, "File Memory");
         let arch = host(Installation::ArchLinux);
         let context = Context {
             host: &arch,
@@ -491,7 +495,7 @@ mod tests {
         // Functions in the app's words and the catalog's; the author.
         assert_eq!(shown(&search("nachbearb"), "de"), ["Filler Words"]);
         assert_eq!(shown(&search("post-proc"), "de"), ["Filler Words"]);
-        assert_eq!(shown(&search("typewhisper"), "en").len(), 16);
+        assert_eq!(shown(&search("typewhisper"), "en").len(), 19);
         assert_eq!(shown(&search("anthropic"), "en"), ["Claude"]);
     }
 
@@ -550,7 +554,7 @@ mod tests {
             .into_iter()
             .map(|row| row.entry.name)
             .collect();
-        assert_eq!(names[..3], ["aardvark", "Claude", "Cohere"]);
+        assert_eq!(names[..3], ["aardvark", "AssemblyAI", "Claude"]);
     }
 
     #[test]

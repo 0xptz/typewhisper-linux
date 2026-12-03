@@ -53,10 +53,11 @@ stage_plugin() {
   install -Dm644 -t "$stage/$slug/licenses" LICENSE "packaging/licenses/$slug-crates.txt"
 }
 
-for entry in cohere:com.typewhisper.cohere deepgram:com.typewhisper.deepgram gemini:com.typewhisper.gemini \
-  groq:com.typewhisper.groq openai:com.typewhisper.openai openai-compatible:com.typewhisper.openai-compatible \
-  openrouter:com.typewhisper.openrouter \
-  parakeet:com.typewhisper.parakeet; do
+for entry in assemblyai:com.typewhisper.assemblyai cohere:com.typewhisper.cohere \
+  deepgram:com.typewhisper.deepgram gemini:com.typewhisper.gemini gladia:com.typewhisper.gladia \
+  groq:com.typewhisper.groq openai:com.typewhisper.openai \
+  openai-compatible:com.typewhisper.openai-compatible openrouter:com.typewhisper.openrouter \
+  parakeet:com.typewhisper.parakeet speechmatics:com.typewhisper.speechmatics; do
   slug=${entry%%:*} id=${entry#*:}
   SHERPA_ONNX_LIB_DIR=/app/plugins/Parakeet/lib cargo build --release --locked -p "tw-plugin-$slug"
   install -Dm755 "$CARGO_TARGET_DIR/release/tw-plugin-$slug" \
@@ -100,6 +101,6 @@ for folder in "$stage"/*/files/usr/lib/typewhisper/plugins/*/; do
   done
 done
 
-for slug in cohere deepgram gemini groq openai openai-compatible openrouter parakeet whisper-cpp; do
+for slug in assemblyai cohere deepgram gemini gladia groq openai openai-compatible openrouter parakeet speechmatics whisper-cpp; do
   python3 packaging/native/packages.py plugin "$slug" "$stage/$slug" /out --arch "$ARCH"
 done

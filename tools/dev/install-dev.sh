@@ -3,8 +3,8 @@
 # installed app:
 # - a .desktop file whose Exec points at the build, and the icon. The portals
 #   accept the app ID only when a matching .desktop file names a program that exists.
-# - the Parakeet, Whisper, Cohere, Deepgram, Gemini, Groq, OpenAI, OpenAI-compatible and
-#   OpenRouter plugin packages in the user plugin folder.
+# - the Parakeet, Whisper, AssemblyAI, Cohere, Deepgram, Gemini, Gladia, Groq, OpenAI,
+#   OpenAI-compatible, OpenRouter and Speechmatics plugin packages in the user plugin folder.
 # - the translations in <target-dir>/share/locale, where the build looks for them.
 #
 #   tools/dev/install-dev.sh [target-dir]   (default: target, release profile)
@@ -17,9 +17,10 @@ mkdir -p "$target_dir"
 target_dir="$(cd "$target_dir" && pwd)"
 target="$target_dir/release"
 cargo build --release --locked --target-dir "$target_dir" \
-  -p typewhisper -p tw-plugin-parakeet -p tw-plugin-whisper-cpp -p tw-plugin-cohere \
-  -p tw-plugin-deepgram -p tw-plugin-gemini -p tw-plugin-groq -p tw-plugin-openai \
-  -p tw-plugin-openai-compatible -p tw-plugin-openrouter --manifest-path "$repo/Cargo.toml"
+  -p typewhisper -p tw-plugin-parakeet -p tw-plugin-whisper-cpp -p tw-plugin-assemblyai \
+  -p tw-plugin-cohere -p tw-plugin-deepgram -p tw-plugin-gemini -p tw-plugin-gladia \
+  -p tw-plugin-groq -p tw-plugin-openai -p tw-plugin-openai-compatible -p tw-plugin-openrouter \
+  -p tw-plugin-speechmatics --manifest-path "$repo/Cargo.toml"
 "$repo/tools/i18n/build-catalogs.sh" "$target_dir/share/locale"
 "$repo/tools/i18n/translate-packaging.sh" "$target_dir/packaging"
 
@@ -53,9 +54,10 @@ install -Dm644 "$repo/packaging/com.typewhisper.TypeWhisper.svg" \
   "$data/icons/hicolor/scalable/apps/com.typewhisper.TypeWhisper.svg"
 
 for entry in parakeet:com.typewhisper.parakeet whisper-cpp:com.typewhisper.whisper-cpp \
-  cohere:com.typewhisper.cohere deepgram:com.typewhisper.deepgram gemini:com.typewhisper.gemini \
-  groq:com.typewhisper.groq openai:com.typewhisper.openai \
-  openai-compatible:com.typewhisper.openai-compatible openrouter:com.typewhisper.openrouter; do
+  assemblyai:com.typewhisper.assemblyai cohere:com.typewhisper.cohere deepgram:com.typewhisper.deepgram \
+  gemini:com.typewhisper.gemini gladia:com.typewhisper.gladia groq:com.typewhisper.groq \
+  openai:com.typewhisper.openai openai-compatible:com.typewhisper.openai-compatible \
+  openrouter:com.typewhisper.openrouter speechmatics:com.typewhisper.speechmatics; do
   name=${entry%%:*}
   plugin="$data/typewhisper/plugins/${entry##*:}"
   mkdir -p "$plugin/bin"
