@@ -398,7 +398,7 @@ every entry on every kind of installation.
 
 | Entry | Shows |
 | --- | --- |
-| NVIDIA Parakeet, Groq, OpenAI, OpenAI Compatible, OpenRouter | The plugins of this repository at the version of their manifests, installable everywhere |
+| NVIDIA Parakeet, Cohere, Groq, OpenAI, OpenAI Compatible, OpenRouter | The plugins of this repository at the version of their manifests, installable everywhere |
 | Whisper | Version 0.2.0, one newer than its manifest: an update |
 | Claude, Gemini, Filler Words | Installable everywhere |
 | Deepgram | The plugin of this repository, but only a download in `flatpak`: downloads switched off in the Flathub build |
