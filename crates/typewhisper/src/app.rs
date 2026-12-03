@@ -51,6 +51,7 @@ use crate::hotkeys::{
 use crate::kglobalaccel::KGlobalAccel;
 use crate::kwin_script;
 use crate::languages::{self, LanguageSelection, Task};
+use crate::launch::{self, Destination};
 use crate::output::{self, Delivery, Preferences, ReviewReason, Target};
 use crate::overlay::Overlay;
 use crate::pages::advanced::{AdvancedPage, EscapeNote};
@@ -330,13 +331,41 @@ enum Delivered {
 
 /// With `--background`, as the autostart file starts it, the app starts
 /// without opening its window. When it runs already, that start leaves it as
-/// it is; any other start opens its window.
+/// it is; any other start opens its window, on the page that `--page`,
+/// `--history`, `--setup` or `--files` asks for, or on File Transcription
+/// with the files given. A page or files come first, so that a start with
+/// `--background` and files opens the window as well.
 pub fn handle_local_options(
     application: &adw::Application,
     options: &glib::VariantDict,
 ) -> std::ops::ControlFlow<glib::ExitCode> {
-    if options.contains(FILES_OPTION) {
-        return open_files_page(application);
+    let paths = match launch::files(options) {
+        Ok(paths) => paths,
+        Err(error) => {
+            eprintln!("typewhisper: the files given could not be read: {error}");
+            return std::ops::ControlFlow::Break(glib::ExitCode::FAILURE);
+        }
+    };
+    match launch::destination(options, FILES_OPTION, !paths.is_empty()) {
+        Err(message) => {
+            eprintln!("typewhisper: {message}");
+            return std::ops::ControlFlow::Break(glib::ExitCode::FAILURE);
+        }
+        Ok(Some(Destination::Files)) if !paths.is_empty() => {
+            let paths: Vec<gio::File> = paths.iter().map(gio::File::for_commandline_arg).collect();
+            return in_app(application, |application| application.open(&paths, ""));
+        }
+        Ok(Some(Destination::Files)) => {
+            return in_app(application, |application| {
+                application.activate_action(files::OPEN_PAGE, None)
+            });
+        }
+        Ok(Some(Destination::Page(page))) => {
+            return in_app(application, |application| {
+                application.activate_action(launch::SHOW_PAGE, Some(&page.to_variant()))
+            });
+        }
+        Ok(None) => {}
     }
     let option = tw_platform::autostart::BACKGROUND_OPTION.trim_start_matches('-');
     if !options.contains(option) {
@@ -357,14 +386,18 @@ pub fn handle_local_options(
 /// `--files` opens File Transcription, as on Windows.
 pub const FILES_OPTION: &str = "files";
 
-/// Opens File Transcription in the app that runs, or in this one, which
-/// then goes on.
-fn open_files_page(application: &adw::Application) -> std::ops::ControlFlow<glib::ExitCode> {
+/// Does `request` in the app that runs, or in this one, which then goes on.
+/// Files given are among the options, so GLib leaves opening them to the
+/// app.
+fn in_app(
+    application: &adw::Application,
+    request: impl FnOnce(&adw::Application),
+) -> std::ops::ControlFlow<glib::ExitCode> {
     if let Err(error) = application.register(gio::Cancellable::NONE) {
         eprintln!("typewhisper: {error}");
         return std::ops::ControlFlow::Break(glib::ExitCode::FAILURE);
     }
-    application.activate_action(files::OPEN_PAGE, None);
+    request(application);
     if application.is_remote() {
         return std::ops::ControlFlow::Break(glib::ExitCode::SUCCESS);
     }
@@ -702,6 +735,7 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     general::start(&app);
     files::start(&app);
     discover::start(&app, restart_page);
+    add_show_page(&app);
     // A plugin's page opens once the plugins are found.
     if let Some(page) = restart_page.filter(|page| window::plugin_of(page).is_none()) {
         app.ui.window.show(page);
@@ -714,6 +748,47 @@ pub fn startup(application: &adw::Application, restart_page: Option<&str>) {
     }
     let bus = application.dbus_connection();
     glib::spawn_future_local(initialize(app, bus));
+}
+
+/// The action that opens the page a start asked for, see `launch`.
+fn add_show_page(app: &Rc<App>) {
+    let Some(application) = app.ui.window.window.application() else {
+        return;
+    };
+    let show = gio::SimpleAction::new(launch::SHOW_PAGE, Some(glib::VariantTy::STRING));
+    show.connect_activate(glib::clone!(
+        #[weak]
+        app,
+        move |_, name| {
+            let name: String = name.and_then(|n| n.get()).unwrap_or_default();
+            show_page(&app, &name);
+        }
+    ));
+    application.add_action(&show);
+}
+
+/// Opens the window on the page `name`. Other programs can ask for it over
+/// the bus as well, so the name is checked again.
+fn show_page(app: &Rc<App>, name: &str) {
+    let Some(page) = launch::resolve(name) else {
+        eprintln!("typewhisper: there is no page {name:?}");
+        return;
+    };
+    if page == launch::SETUP {
+        let application = app.ui.window.window.application();
+        match application.filter(|a| a.lookup_action(launch::SETUP).is_some()) {
+            Some(application) => {
+                discover::forget_pending_page(app);
+                application.activate_action(launch::SETUP, None);
+            }
+            None => app.present(Some(window::HOME), None),
+        }
+    } else if window::plugin_of(&page).is_some() {
+        app.present(None, None);
+        discover::show_plugin_page(app, &page);
+    } else {
+        app.present(Some(&page), None);
+    }
 }
 
 /// Started without the window, the app shows only in the status menu, as on
@@ -1745,11 +1820,13 @@ impl App {
         }
     }
 
-    /// Opens the window, on `page` if given. `token` comes with the click in
-    /// a menu or on the tray icon and lets the window take the focus, which
-    /// Wayland refuses an app in the background otherwise.
+    /// Opens the window, on `page` if given, which takes the place of a
+    /// plugin's page that waits for the plugins. `token` comes with the
+    /// click in a menu or on the tray icon and lets the window take the
+    /// focus, which Wayland refuses an app in the background otherwise.
     fn present(&self, page: Option<&str>, token: Option<String>) {
         if let Some(page) = page {
+            discover::forget_pending_page(self);
             self.ui.window.show(page);
         }
         let window = &self.ui.window.window;
