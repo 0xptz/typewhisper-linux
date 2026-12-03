@@ -311,9 +311,48 @@ Cancel stops a download. So a removal cannot take a key or models saved for
 a new installation, and Retry is refused once the plugin is being installed
 again, as what is left then belongs to the new installation.
 
-The pages of add-ons and packages show how to remove them instead: "Open in
-Software" for an add-on, the package manager's command for a package the
-catalog names.
+The pages of add-ons show how to remove them instead ("Open in Software"),
+and so do the pages of packages where PackageKit is missing: the package
+manager's command for a package the catalog names.
+
+### Packages through PackageKit
+
+A native install (APT, DNF, zypper) installs and removes the catalog's plugin
+packages through PackageKit on the system bus, as GNOME Software does.
+"Install" on a row finds the package, reads the package lists once more
+from the servers if PackageKit does not know it yet (dnf keeps them for 48
+hours otherwise), and installs it with `ONLY_TRUSTED`. The
+desktop asks for the password through polkit, and the row says "Waiting for
+authentication…" meanwhile; a dismissed dialog leaves "Retry". If PackageKit
+asks about a repository key, the app trusts it only when its full
+fingerprint is one of TypeWhisper's two keys in `REPOSITORY_KEYS`. Once the package is in place,
+the next search finds the plugin in `/usr/lib/typewhisper/plugins`, and the
+toast says it is installed. The row shows a spinner without a percentage, as
+dnf5 starts its percentage again for every step.
+
+"Uninstall…" on the page of a plugin from a package removes the package the
+same way, with the same switch for models, settings and API key. PackageKit
+first simulates the removal. If it would take other packages along, such as
+the app when dnf installed it only for the plugin, nothing is removed and the
+toast says to use the package manager. The app runs one package change at a
+time, so its own changes cannot get between the simulation and the removal.
+A package manager run in a terminal can, for example by removing another
+plugin while the app waits for authentication, and PackageKit has no way to
+hold a removal to what its simulation reported.
+
+The page asks PackageKit for its repositories when it opens or the window
+comes back. Without an enabled repository whose ID or description contains
+"typewhisper", it offers "Set Up…" with the commands from
+[native-packages.md](native-packages.md). Fedora's dnf5 backend keeps the
+repositories it read when PackageKit started, so after the app starts and
+after the commands were shown, a missing repository makes the app read the
+package lists again once, without asking for a password. Without PackageKit,
+or when its service does not start, the rows and pages show the package
+manager's commands.
+
+`cargo run -p tw-platform --example packagekit -- repos` prints the
+repositories as PackageKit reports them; `resolve`, `refresh`, `install` and
+`remove` take package names and talk to PackageKit the way the app does.
 
 ### Builds without downloads
 
@@ -336,8 +375,8 @@ sandbox through the same portal and quits; neither needs a permission in the
 manifest. The default build offers an add-on too, for a plugin without a
 download for this computer.
 
-Native installs never download, with or without the feature; they show the
-package manager's command.
+Native installs never download, with or without the feature; they install
+packages through PackageKit or show the package manager's command.
 
 ### Testing downloads
 

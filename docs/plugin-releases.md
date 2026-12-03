@@ -49,7 +49,8 @@ The feed check is `cargo run -p tw-plugin-catalog --example check_feed -- <new> 
 It refuses the feed when the app would refuse it or drop any entry, when a
 published plugin is missing, when a version goes down, and when a published
 version changes in place. So a version can be released once; for new files,
-raise the version. A failed run publishes nothing, or, if it stopped after the
+raise the version. Only its `package` and Flathub add-on (`flatpak.extension`)
+may be added later, since they can come after the release. A failed run publishes nothing, or, if it stopped after the
 release, publishes the feed when it runs again.
 
 ## Where the entry comes from
@@ -74,7 +75,7 @@ release, publishes the feed when it runs again.
 | `packageName` | The name of the plugin's `.deb` and `.rpm` package, `typewhisper-plugin-<name>`; see [native-packages.md](native-packages.md). Required. |
 | `detailsURL`, `iconURL` | Optional `https://` addresses for the feed. |
 | `addonPublished` | `true` once users can install the add-on from Flathub or another remote; then Flatpak builds without downloads offer it. Default `false`. |
-| `package` | The feed's `package` object, such as `{"name": "typewhisper-plugin-groq", "formats": ["deb", "rpm"]}`, once TypeWhisper's package repositories carry the plugin. |
+| `package` | The feed's `package` object, such as `{"name": "typewhisper-plugin-groq", "formats": ["deb", "rpm"]}`, once TypeWhisper's package repositories carry the plugin. Its `name` must be `packageName`. |
 
 A new plugin needs its folder under `plugins/`, its add-on manifest and
 AppStream template in `packaging/flatpak/`, an entry in
