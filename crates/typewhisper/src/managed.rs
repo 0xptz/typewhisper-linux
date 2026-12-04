@@ -768,6 +768,50 @@ mod tests {
     }
 
     #[test]
+    fn the_cloud_language_model_plugins_are_refused_by_their_manifests() {
+        let manifest =
+            |json: &str| serde_json::from_str::<tw_plugin_protocol::Manifest>(json).unwrap();
+        let claude = manifest(include_str!("../../../plugins/claude/manifest.json"));
+        let cerebras = manifest(include_str!("../../../plugins/cerebras/manifest.json"));
+        let groq = manifest(include_str!("../../../plugins/groq/manifest.json"));
+        let compatible = manifest(include_str!(
+            "../../../plugins/openai-compatible/manifest.json"
+        ));
+        let all = [&claude, &cerebras, &groq, &compatible];
+        let text = |r: &Restrictions, m: &tw_plugin_protocol::Manifest| {
+            r.text(&m.id, &m.locality, &m.categories)
+        };
+        let plugin = |r: &Restrictions, m: &tw_plugin_protocol::Manifest| {
+            r.plugin(&m.id, &m.locality, &m.categories)
+        };
+        let open = Restrictions::default();
+        for m in all {
+            assert_eq!(text(&open, m), None, "{}", m.id);
+        }
+        // Without cloud text, no text goes to any of them, as to OpenAI
+        // Compatible.
+        let r = restrictions(json!({"AllowCloudTextProcessing": false}));
+        for m in all {
+            assert_eq!(text(&r, m), Some(Refusal::CloudText), "{}", m.id);
+        }
+        // Claude and Cerebras do nothing else, so they are refused as a
+        // whole; Groq and OpenAI Compatible still transcribe.
+        assert_eq!(plugin(&r, &claude), Some(Refusal::CloudText));
+        assert_eq!(plugin(&r, &cerebras), Some(Refusal::CloudText));
+        assert_eq!(plugin(&r, &groq), None);
+        assert_eq!(plugin(&r, &compatible), None);
+        // A list of plugins without them refuses them.
+        let listed = restrictions(json!({"AllowedPlugins": ["com.typewhisper.parakeet"]}));
+        for m in all {
+            assert_eq!(text(&listed, m), Some(Refusal::Plugin), "{}", m.id);
+            assert_eq!(plugin(&listed, m), Some(Refusal::Plugin), "{}", m.id);
+        }
+        let claude_only = restrictions(json!({"AllowedPlugins": ["com.typewhisper.claude"]}));
+        assert_eq!(text(&claude_only, &claude), None);
+        assert_eq!(text(&claude_only, &groq), Some(Refusal::Plugin));
+    }
+
+    #[test]
     fn text_goes_only_to_plugins_on_the_computer_without_cloud_text() {
         let llm = strings(&["llm"]);
         let both = strings(&["transcription", "llm"]);

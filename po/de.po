@@ -510,6 +510,15 @@ msgid "Open"
 msgstr "Öffnen"
 
 #: crates/typewhisper/src/app/language_model.rs
+msgid "No language model is set up. Add an API key on the page of a plugin with language models, such as Claude or Groq, or a server profile with a language model on the OpenAI Compatible page."
+msgstr "Es ist kein Sprachmodell eingerichtet. Füge auf der Seite eines Plugins mit Sprachmodellen, etwa Claude oder Groq, einen API-Schlüssel hinzu oder auf der Seite „OpenAI Compatible“ ein Serverprofil mit einem Sprachmodell."
+
+#. Leave {provider} as it is.
+#: crates/typewhisper/src/app/language_model.rs
+msgid "{provider} (not available)"
+msgstr "{provider} (nicht verfügbar)"
+
+#: crates/typewhisper/src/app/language_model.rs
 msgid "The plugin of the language model is turned off or no longer installed."
 msgstr "Das Plugin des Sprachmodells ist ausgeschaltet oder nicht mehr installiert."
 
@@ -518,19 +527,34 @@ msgstr "Das Plugin des Sprachmodells ist ausgeschaltet oder nicht mehr installie
 msgid "The language model “{provider}” is not available. Choose another one for the workflow."
 msgstr "Das Sprachmodell „{provider}“ ist nicht verfügbar. Wähle für den Workflow ein anderes."
 
-#: crates/typewhisper/src/app/language_model.rs
-msgid "No language model is set up. Set up a server profile with a language model on the OpenAI Compatible page."
-msgstr "Es ist kein Sprachmodell eingerichtet. Richte auf der Seite „OpenAI Compatible“ ein Serverprofil mit einem Sprachmodell ein."
-
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/app/language_model.rs crates/typewhisper/src/cloud.rs
 msgid "{engine} answered without any text."
 msgstr "{engine} hat ohne Text geantwortet."
 
+#. Leave {error} as it is.
+#: crates/typewhisper/src/app/language_model.rs crates/typewhisper/src/app/license.rs crates/typewhisper/src/app.rs
+msgid "The keyring could not be read: {error}"
+msgstr "Der Schlüsselbund konnte nicht gelesen werden: {error}"
+
+#. Leave {plugin} and {provider} as it is.
+#: crates/typewhisper/src/app/language_model.rs
+msgid "{provider} needs an API key. Add it on the {plugin} page."
+msgstr "{provider} braucht einen API-Schlüssel. Füge ihn auf der Seite „{plugin}“ hinzu."
+
+#: crates/typewhisper/src/app/language_model.rs
+msgid "This API key isn't assigned to a workspace. In the Claude Console, create a key in a workspace such as Default."
+msgstr "Dieser API-Schlüssel gehört zu keinem Arbeitsbereich. Erstelle in der Claude Console einen Schlüssel in einem Arbeitsbereich wie Default."
+
 #. Leave {provider} as it is.
 #: crates/typewhisper/src/app/language_model.rs
 msgid "“{provider}” has no language model. Choose one for the workflow or in the server profile."
 msgstr "„{provider}“ hat kein Sprachmodell. Wähle eines für den Workflow oder im Serverprofil."
+
+#. Leave {provider} as it is.
+#: crates/typewhisper/src/app/language_model.rs
+msgid "The text is too long for {provider}."
+msgstr "Der Text ist zu lang für {provider}."
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/app/language_model.rs crates/typewhisper/src/cloud.rs
@@ -541,11 +565,6 @@ msgstr "Zeitüberschreitung bei {engine}. Versuche es erneut."
 #: crates/typewhisper/src/app/language_model.rs
 msgid "The {plugin} plugin stopped: {error}"
 msgstr "Das Plugin {plugin} wurde beendet: {error}"
-
-#. Leave {error} as it is.
-#: crates/typewhisper/src/app/license.rs crates/typewhisper/src/app.rs
-msgid "The keyring could not be read: {error}"
-msgstr "Der Schlüsselbund konnte nicht gelesen werden: {error}"
 
 #: crates/typewhisper/src/app/license.rs
 msgid "The license is active."
@@ -902,6 +921,18 @@ msgstr "Unbekannt"
 msgid "um so i think we should move the meeting to thursday at three, no wait, at four, and can you ask anna to bring the slides. thanks"
 msgstr "ähm also ich denke wir sollten das Meeting auf Donnerstag um drei verschieben, nee warte, um vier, und kannst du Anna bitten die Folien mitzubringen. danke"
 
+#: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/pages/workflows.rs
+msgid "Default Language Model"
+msgstr "Standard-Sprachmodell"
+
+#: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/managed.rs crates/typewhisper/src/pages/microphone.rs
+msgid "Off"
+msgstr "Aus"
+
+#: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/indicator.rs
+msgid "Minimal"
+msgstr "Minimal"
+
 #: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/server_profiles.rs
 msgid "Low"
 msgstr "Niedrig"
@@ -1118,15 +1149,6 @@ msgstr "Workflow löschen"
 msgid "Save"
 msgstr "Sichern"
 
-#: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/pages/workflows.rs
-msgid "Default Language Model"
-msgstr "Standard-Sprachmodell"
-
-#. Leave {provider} as it is.
-#: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/app/workflows.rs
-msgid "{provider} (not available)"
-msgstr "{provider} (nicht verfügbar)"
-
 #: crates/typewhisper/src/app/workflow_editor.rs
 msgid "The default language model on Workflows."
 msgstr "Das Standard-Sprachmodell unter „Workflows“."
@@ -1329,8 +1351,8 @@ msgid "Looking for language models…"
 msgstr "Sprachmodelle werden gesucht …"
 
 #: crates/typewhisper/src/app/workflows.rs
-msgid "No language models found. Add a server profile with a language model on the OpenAI Compatible page."
-msgstr "Keine Sprachmodelle gefunden. Füge auf der Seite „OpenAI Compatible“ ein Serverprofil mit einem Sprachmodell hinzu."
+msgid "No language models found. Install a plugin with language models, such as Claude or Groq, from Discover Plugins, or add a server profile with a language model on the OpenAI Compatible page."
+msgstr "Keine Sprachmodelle gefunden. Installiere unter „Plugins entdecken“ ein Plugin mit Sprachmodellen, etwa Claude oder Groq, oder füge auf der Seite „OpenAI Compatible“ ein Serverprofil mit einem Sprachmodell hinzu."
 
 #: crates/typewhisper/src/app/workflows.rs
 msgid "Workflows that choose no language model use this one. Automatic uses the first one that is set up."
@@ -1672,6 +1694,16 @@ msgstr "Die Paketverwaltung konnte das Plugin nicht installieren."
 #: crates/typewhisper/src/cloud.rs
 msgid "When {engine} is the selected engine, recorded audio is sent to {engine} for transcription. The API key is stored in the desktop's keyring."
 msgstr "Wenn {engine} als Engine ausgewählt ist, wird aufgenommenes Audio zur Transkription an {engine} gesendet. Der API-Schlüssel wird im Schlüsselbund des Desktops gespeichert."
+
+#. Leave {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "Workflows that use {engine} send the dictated text to {engine}. The API key is stored in the desktop's keyring."
+msgstr "Workflows, die {engine} nutzen, senden den diktierten Text an {engine}. Der API-Schlüssel wird im Schlüsselbund des Desktops gespeichert."
+
+#. Leave {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "When {engine} is the selected engine, recorded audio is sent to {engine} for transcription. Workflows that use {engine} send the dictated text to {engine}. The API key is stored in the desktop's keyring."
+msgstr "Wenn {engine} als Engine ausgewählt ist, wird aufgenommenes Audio zur Transkription an {engine} gesendet. Workflows, die {engine} nutzen, senden den diktierten Text an {engine}. Der API-Schlüssel wird im Schlüsselbund des Desktops gespeichert."
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
@@ -2074,10 +2106,6 @@ msgstr "Standard"
 #: crates/typewhisper/src/indicator.rs
 msgid "Compact"
 msgstr "Kompakt"
-
-#: crates/typewhisper/src/indicator.rs
-msgid "Minimal"
-msgstr "Minimal"
 
 #: crates/typewhisper/src/indicator.rs
 msgid "A pill with the status, the time and the waveform."
@@ -2686,10 +2714,6 @@ msgstr "Empfohlen"
 #: crates/typewhisper/src/managed.rs
 msgid "On"
 msgstr "Ein"
-
-#: crates/typewhisper/src/managed.rs crates/typewhisper/src/pages/microphone.rs
-msgid "Off"
-msgstr "Aus"
 
 #: crates/typewhisper/src/managed.rs
 msgid "External"
@@ -5547,6 +5571,14 @@ msgstr "Lokale Spracherkennung für 99 Sprachen"
 msgid "Cloud speech recognition with AssemblyAI"
 msgstr "Cloud-Spracherkennung mit AssemblyAI"
 
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Cerebras.metainfo.xml.in
+msgid "Cerebras' fast language models for workflows"
+msgstr "Die schnellen Sprachmodelle von Cerebras für Workflows"
+
+#: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Claude.metainfo.xml.in
+msgid "Anthropic's Claude models for workflows"
+msgstr "Die Claude-Modelle von Anthropic für Workflows"
+
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Cohere.metainfo.xml.in
 msgid "Cloud speech recognition with Cohere"
 msgstr "Cloud-Spracherkennung mit Cohere"
@@ -5568,8 +5600,8 @@ msgid "Cloud speech recognition with Gladia"
 msgstr "Cloud-Spracherkennung mit Gladia"
 
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Groq.metainfo.xml.in
-msgid "Cloud speech recognition with Whisper on Groq"
-msgstr "Cloud-Spracherkennung mit Whisper auf Groq"
+msgid "Cloud speech recognition and language models on Groq"
+msgstr "Cloud-Spracherkennung und Sprachmodelle auf Groq"
 
 #: packaging/flatpak/com.typewhisper.TypeWhisper.Plugin.Mistral.metainfo.xml.in
 msgid "Cloud speech recognition with Mistral"

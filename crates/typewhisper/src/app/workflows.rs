@@ -264,17 +264,10 @@ pub(super) fn start(app: &Rc<App>) {
     ));
 }
 
-/// Workflows or the editor opened: the language models are asked for,
-/// unless known. A plugin that did not answer is asked again after a while.
+/// Workflows or the editor opened: the language models are asked for again,
+/// as a plugin may have fetched its models since it last answered.
 pub(super) fn shown(app: &Rc<App>) {
-    if !language_model::out_of_date(app) {
-        return;
-    }
-    let app = Rc::clone(app);
-    glib::spawn_future_local(async move {
-        language_model::providers(&app).await;
-        providers_changed(&app);
-    });
+    language_model::refresh(app);
 }
 
 /// The language models changed, or are being asked for again.
@@ -389,27 +382,26 @@ pub(super) fn default_model(app: &App) -> Option<ModelChoice> {
 /// The providers as the default model rows list them: the known ones, and a
 /// chosen one that is gone, so the choice stays.
 fn listed_providers(app: &App) -> Vec<(String, String)> {
-    let mut listed: Vec<(String, String)> = language_model::known_providers(app)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|p| (p.info.id, p.info.name))
-        .collect();
-    if let Some(default) = default_model(app)
-        && !listed.iter().any(|(id, _)| *id == default.provider_id)
-    {
-        let name = tr_with(
-            "{provider} (not available)",
-            &[("provider", &default.provider_id)],
-        );
-        listed.push((default.provider_id, name));
-    }
-    listed
+    let known = language_model::known_providers(app).unwrap_or_default();
+    let default = default_model(app);
+    let saved: Vec<&str> = default.iter().map(|d| d.provider_id.as_str()).collect();
+    language_model::choices(&known, &saved)
+}
+
+/// The default entry that picking the provider `id` in the rows keeps:
+/// `previous` when `id` names its provider, under either of its IDs, so
+/// that an entry saved by the plugin's ID, as Windows saves it, keeps that
+/// ID, its model and its effort.
+fn kept_by_choice<'a>(
+    known: &[Provider],
+    previous: Option<&'a ModelChoice>,
+    id: &str,
+) -> Option<&'a ModelChoice> {
+    previous.filter(|p| language_model::same(known, &p.provider_id, id))
 }
 
 fn provider(app: &App, id: &str) -> Option<Provider> {
-    language_model::known_providers(app)?
-        .into_iter()
-        .find(|p| p.info.id == id)
+    language_model::find(&language_model::known_providers(app)?, id).cloned()
 }
 
 /// The models of a provider as the rows list them, with a chosen one that it
@@ -462,7 +454,7 @@ fn show_default_model(app: &App) {
         (None, _) => tr("Looking for language models…"),
         (Some(list), Some(refused)) if list.is_empty() => refused,
         (Some(list), None) if list.is_empty() => tr(
-            "No language models found. Add a server profile with a language model on the OpenAI Compatible page.",
+            "No language models found. Install a plugin with language models, such as Claude or Groq, from Discover Plugins, or add a server profile with a language model on the OpenAI Compatible page.",
         ),
         (Some(_), refused) => {
             let description = tr(
@@ -499,37 +491,28 @@ fn choose_default(app: &Rc<App>, model: bool) {
     let previous = wf::default_models(app.settings.borrow().value(wf::DEFAULT_MODELS))
         .into_iter()
         .next();
+    let known = language_model::known_providers(app).unwrap_or_default();
     let choice = (page.default_provider.selected() as usize)
         .checked_sub(1)
         .and_then(|i| providers.get(i))
         .map(|(id, _)| {
-            let same = previous.as_ref().is_some_and(|p| p.provider_id == *id);
+            let kept = kept_by_choice(&known, previous.as_ref(), id);
+            let same = kept.is_some();
             let current = provider(app, id);
-            let models = listed_models(
-                current.as_ref(),
-                previous
-                    .as_ref()
-                    .filter(|_| same)
-                    .and_then(|p| p.model_id.as_deref()),
-            );
+            let models = listed_models(current.as_ref(), kept.and_then(|p| p.model_id.as_deref()));
             let model_id = if model && same {
                 (page.default_model.selected() as usize)
                     .checked_sub(1)
                     .and_then(|i| models.get(i))
                     .map(|(id, _)| id.clone())
-            } else if same {
-                previous.as_ref().and_then(|p| p.model_id.clone())
             } else {
-                None
+                kept.and_then(|p| p.model_id.clone())
             };
             ModelChoice {
                 id: new_id(),
-                provider_id: id.clone(),
+                provider_id: kept.map_or_else(|| id.clone(), |p| p.provider_id.clone()),
                 model_id,
-                effort_id: previous
-                    .as_ref()
-                    .filter(|_| same)
-                    .and_then(|p| p.effort_id.clone()),
+                effort_id: kept.and_then(|p| p.effort_id.clone()),
             }
         });
     // Automatic keeps the macOS entries, so that the next one does not
@@ -734,6 +717,33 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn choosing_the_default_provider_again_keeps_an_entry_saved_by_plugin_id() {
+        use super::language_model::tests::of_plugin;
+        let known = [
+            of_plugin("Claude", "com.typewhisper.claude"),
+            of_plugin("Groq", "com.typewhisper.groq"),
+        ];
+        // Saved by Windows, under the plugin's ID.
+        let previous = ModelChoice {
+            id: "1".into(),
+            provider_id: "com.typewhisper.claude".into(),
+            model_id: Some("claude-haiku-4-5".into()),
+            effort_id: Some("low".into()),
+        };
+        // Automatic lists the row under the provider's own ID.
+        assert_eq!(
+            kept_by_choice(&known, Some(&previous), "Claude"),
+            Some(&previous)
+        );
+        assert_eq!(
+            kept_by_choice(&known, Some(&previous), "com.typewhisper.claude"),
+            Some(&previous)
+        );
+        assert_eq!(kept_by_choice(&known, Some(&previous), "Groq"), None);
+        assert_eq!(kept_by_choice(&known, None, "Claude"), None);
+    }
 
     #[test]
     fn text_the_dictionary_left_empty_skips_the_model() {

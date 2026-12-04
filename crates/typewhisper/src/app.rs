@@ -3191,7 +3191,8 @@ fn plugin_summary(plugin: &InstalledPlugin) -> &'static str {
 /// The API key group of a cloud engine, for its page.
 fn show_api_key_group(app: &Rc<App>, plugin: &InstalledPlugin) -> adw::PreferencesGroup {
     let id = plugin.manifest.id.clone();
-    let group = ApiKeyGroup::new(&id, &plugin.manifest.name);
+    let uses = cloud::Uses::of(&plugin.manifest.categories);
+    let group = ApiKeyGroup::new(&id, &plugin.manifest.name, uses);
     group.connect_save(glib::clone!(
         #[weak]
         app,
@@ -3776,7 +3777,8 @@ fn apply_setup(app: &Rc<App>, effects: Vec<Effect<Plugin>>) {
                 }
             }
             Effect::KeySaved { engine, key } => {
-                language_model::settings_changed(app, &engine);
+                // A plugin's language models are ready only with its key.
+                language_model::keys_changed(app, &engine);
                 app.show_api_key(&engine, key.as_deref());
                 app.notice(&if key.is_some() {
                     tr("API key saved.")

@@ -120,6 +120,72 @@ pub(super) struct Editor {
     _apps: RefCell<Option<(Rc<TerminalApps>, Rc<TerminalApps>)>>,
 }
 
+/// Whether two choices of the provider row name the same provider; `None`
+/// is the default language model.
+fn same_choice(providers: &[Provider], a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => language_model::same(providers, a, b),
+        _ => false,
+    }
+}
+
+/// The provider row's choices: their IDs, `None` first for the default
+/// language model, their titles, and the one to select for `current`. The
+/// workflow's own provider keeps the ID it was saved with, also while
+/// another one is chosen, so that choosing it again saves it as it was.
+fn provider_rows(
+    providers: &[Provider],
+    current: Option<&str>,
+    original: Option<&str>,
+) -> (Vec<Option<String>>, Vec<String>, usize) {
+    let saved: Vec<&str> = original.into_iter().chain(current).collect();
+    let mut ids: Vec<Option<String>> = vec![None];
+    let mut titles = vec![tr("Default Language Model")];
+    for (id, name) in language_model::choices(providers, &saved) {
+        ids.push(Some(id));
+        titles.push(name);
+    }
+    let selected = ids
+        .iter()
+        .position(|id| same_choice(providers, id.as_deref(), current))
+        .unwrap_or(0);
+    (ids, titles, selected)
+}
+
+/// The model and effort the rows show for `provider`: the workflow's own,
+/// when it chose that provider under either of its IDs.
+fn own_choices(
+    providers: &[Provider],
+    provider: Option<&str>,
+    (original, model, effort): (Option<&str>, Option<&str>, Option<&str>),
+) -> (Option<String>, Option<String>) {
+    if same_choice(providers, provider, original) {
+        (model.map(str::to_owned), effort.map(str::to_owned))
+    } else {
+        (None, None)
+    }
+}
+
+/// Writes the language model the rows show into the workflow. A model and
+/// an effort without a provider of their own are not sent, as on macOS: the
+/// default language model's own count. Like macOS, the file keeps them while
+/// the user leaves the provider alone, as for a workflow that had none,
+/// `original`, and the rows cannot change them.
+fn set_language_model(
+    w: &mut Workflow,
+    uses_model: bool,
+    original: Option<&str>,
+    provider: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+) {
+    let keeps_model = uses_model && (provider.is_some() || original.is_none());
+    w.behavior.cloud_model = model.filter(|_| keeps_model);
+    w.behavior.effort_id = effort.filter(|_| keeps_model);
+    w.behavior.provider_id = provider.filter(|_| uses_model);
+}
+
 fn combo(title: &str, subtitle: &str) -> adw::ComboRow {
     let row = adw::ComboRow::builder()
         .title(title)
@@ -160,6 +226,8 @@ fn text_of(view: &gtk::TextView) -> String {
 
 fn effort_name(id: &str, name: &str) -> String {
     match id {
+        "none" => tr("Off"),
+        "minimal" => tr("Minimal"),
         "low" => tr("Low"),
         "medium" => tr("Medium"),
         "high" => tr("High"),
@@ -720,7 +788,6 @@ impl Editor {
         }
         for row in [
             &editor.tone,
-            &editor.model,
             &editor.effort,
             &editor.temperature_mode,
             &editor.format,
@@ -738,6 +805,22 @@ impl Editor {
                     editor.show_models();
                     editor.refresh();
                 }
+            }
+        ));
+        // Most services take an effort only with some of their models.
+        editor.model.connect_selected_notify(glib::clone!(
+            #[weak]
+            editor,
+            move |_| {
+                if !editor.filling.get() {
+                    // An effort the new model does not take goes back to
+                    // the provider's default.
+                    let offered = editor.offered_efforts();
+                    let effort = Self::chosen(&editor.efforts, &editor.effort)
+                        .filter(|effort| offered.iter().any(|choice| &choice.id == effort));
+                    editor.show_efforts(effort);
+                }
+                editor.refresh();
             }
         ));
         editor.temperature.connect_value_notify({
@@ -814,8 +897,8 @@ impl Editor {
         editor.show_providers();
         editor.refresh();
         *editor.unchanged.borrow_mut() = Some(editor.draft());
-        // The language models may not be known yet, or a plugin did not
-        // answer a while ago.
+        // The language models may not be known yet, a plugin did not answer
+        // a while ago, or it may have fetched its models since.
         workflows::shown(app);
         editor
     }
@@ -844,31 +927,16 @@ impl Editor {
             .flatten()
     }
 
-    /// Lists the providers, keeping the choice: the default first, then the
-    /// known ones, then a chosen one that is gone.
+    /// Lists the providers, keeping the choice.
     fn show_providers(&self) {
+        let original = self.original.language_model().0;
         let current = if self.providers.borrow().is_empty() {
-            self.original.language_model().0.map(str::to_owned)
+            original.map(str::to_owned)
         } else {
             Self::chosen(&self.providers, &self.provider)
         };
-        let known = self.known_providers();
-        let mut ids: Vec<Option<String>> = vec![None];
-        let mut titles = vec![tr("Default Language Model")];
-        for provider in &known {
-            ids.push(Some(provider.info.id.clone()));
-            titles.push(provider.info.name.clone());
-        }
-        if let Some(current) = &current
-            && !ids.iter().flatten().any(|id| id == current)
-        {
-            ids.push(Some(current.clone()));
-            titles.push(tr_with(
-                "{provider} (not available)",
-                &[("provider", current)],
-            ));
-        }
-        let selected = ids.iter().position(|id| *id == current).unwrap_or(0);
+        let (ids, titles, selected) =
+            provider_rows(&self.known_providers(), current.as_deref(), original);
         self.filling.set(true);
         *self.providers.borrow_mut() = ids;
         crate::pages::set_choices(&self.provider, &titles, selected as u32);
@@ -877,27 +945,59 @@ impl Editor {
         self.refresh();
     }
 
+    /// The chosen provider, if it is known.
+    fn chosen_provider(&self) -> Option<Provider> {
+        let id = Self::chosen(&self.providers, &self.provider)?;
+        language_model::find(&self.known_providers(), &id).cloned()
+    }
+
+    /// The efforts the chosen provider lists for the chosen model; its own
+    /// for a model it does not list.
+    fn offered_efforts(&self) -> Vec<tw_plugin_protocol::LlmChoice> {
+        let model = Self::chosen(&self.models, &self.model);
+        self.chosen_provider()
+            .map(|p| {
+                let info = p.info;
+                info.efforts_for(model.as_deref())
+                    .unwrap_or(&info.efforts)
+                    .to_vec()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Lists the efforts of the chosen provider and model, with `effort`
+    /// chosen, also when they do not list it.
+    fn show_efforts(&self, effort: Option<String>) {
+        let mut ids: Vec<Option<String>> = vec![None];
+        let mut titles = vec![tr("Provider Default")];
+        for choice in self.offered_efforts() {
+            ids.push(Some(choice.id.clone()));
+            titles.push(effort_name(&choice.id, &choice.name));
+        }
+        if let Some(effort) = &effort
+            && !ids.iter().flatten().any(|id| id == effort)
+        {
+            ids.push(Some(effort.clone()));
+            titles.push(effort_name(effort, effort));
+        }
+        let selected = ids.iter().position(|id| *id == effort).unwrap_or(0);
+        let has_efforts = ids.len() > 1;
+        self.filling.set(true);
+        *self.efforts.borrow_mut() = ids;
+        crate::pages::set_choices(&self.effort, &titles, selected as u32);
+        self.filling.set(false);
+        self.effort.set_visible(has_efforts);
+    }
+
     /// Lists the chosen provider's models and efforts, keeping the choices.
     fn show_models(&self) {
         let provider_id = Self::chosen(&self.providers, &self.provider);
-        let provider = provider_id
-            .as_deref()
-            .and_then(|id| self.known_providers().into_iter().find(|p| p.info.id == id));
-        let (original_provider, original_model, original_effort) = self.original.language_model();
-        let own = || {
-            if provider_id.as_deref() == original_provider {
-                (
-                    original_model.map(str::to_owned),
-                    original_effort.map(str::to_owned),
-                )
-            } else {
-                (None, None)
-            }
-        };
+        let provider = self.chosen_provider();
+        let known = self.known_providers();
         let listed_for = self.models_for.replace(Some(provider_id.clone()));
         let (model, effort) = match listed_for {
             // The same provider, listed again: the choices stay.
-            Some(previous) if previous == provider_id => (
+            Some(previous) if same_choice(&known, previous.as_deref(), provider_id.as_deref()) => (
                 Self::chosen(&self.models, &self.model),
                 Self::chosen(&self.efforts, &self.effort),
             ),
@@ -906,7 +1006,11 @@ impl Editor {
             Some(Some(_)) if provider_id.is_none() => (None, None),
             // At first and for another provider: the workflow's own choices,
             // if it chose that provider.
-            _ => own(),
+            _ => own_choices(
+                &known,
+                provider_id.as_deref(),
+                self.original.language_model(),
+            ),
         };
 
         let models = workflows::listed_models(provider.as_ref(), model.as_deref());
@@ -920,30 +1024,13 @@ impl Editor {
         self.filling.set(true);
         *self.models.borrow_mut() = ids;
         crate::pages::set_choices(&self.model, &titles, selected as u32);
-
-        let mut ids: Vec<Option<String>> = vec![None];
-        let mut titles = vec![tr("Provider Default")];
-        for choice in provider.iter().flat_map(|p| p.info.efforts.iter()) {
-            ids.push(Some(choice.id.clone()));
-            titles.push(effort_name(&choice.id, &choice.name));
-        }
-        if let Some(effort) = &effort
-            && !ids.iter().flatten().any(|id| id == effort)
-        {
-            ids.push(Some(effort.clone()));
-            titles.push(effort_name(effort, effort));
-        }
-        let selected = ids.iter().position(|id| *id == effort).unwrap_or(0);
-        let has_efforts = ids.len() > 1;
-        *self.efforts.borrow_mut() = ids;
-        crate::pages::set_choices(&self.effort, &titles, selected as u32);
         self.filling.set(false);
+        self.show_efforts(effort);
 
         // Without a provider of the workflow's own, the default language
         // model's model and effort count.
         self.model.set_sensitive(provider_id.is_some());
         self.effort.set_sensitive(provider_id.is_some());
-        self.effort.set_visible(has_efforts);
         let temperature = provider.as_ref().is_none_or(|p| p.info.temperature);
         self.temperature_mode.set_visible(temperature);
         self.provider
@@ -1013,16 +1100,14 @@ impl Editor {
         } else {
             String::new()
         };
-        let provider = Self::chosen(&self.providers, &self.provider);
-        // A model and an effort without a provider of their own are not
-        // sent, as on macOS: the default language model's own count. Like
-        // macOS, the file keeps them while the user leaves the provider
-        // alone, and the rows cannot change them.
-        let keeps_model =
-            uses_model && (provider.is_some() || self.original.language_model().0.is_none());
-        w.behavior.cloud_model = Self::chosen(&self.models, &self.model).filter(|_| keeps_model);
-        w.behavior.effort_id = Self::chosen(&self.efforts, &self.effort).filter(|_| keeps_model);
-        w.behavior.provider_id = provider.filter(|_| uses_model);
+        set_language_model(
+            &mut w,
+            uses_model,
+            self.original.language_model().0,
+            Self::chosen(&self.providers, &self.provider),
+            Self::chosen(&self.models, &self.model),
+            Self::chosen(&self.efforts, &self.effort),
+        );
         if uses_model {
             keep_or_set_temperature(
                 &mut w.behavior,
@@ -1484,6 +1569,7 @@ fn translation_processor(stored: Option<&serde_json::Value>, is_new: bool) -> Op
 mod tests {
     use serde_json::json;
 
+    use super::language_model::tests::of_plugin;
     use super::*;
 
     #[test]
@@ -1656,5 +1742,135 @@ mod tests {
             translation_processor(None, true).as_deref(),
             Some("llmPrompt")
         );
+    }
+
+    fn providers() -> [Provider; 2] {
+        [
+            of_plugin("Claude", "com.typewhisper.claude"),
+            of_plugin("Groq", "com.typewhisper.groq"),
+        ]
+    }
+
+    /// A workflow from Windows, which saves the plugin's ID.
+    fn from_windows() -> Workflow {
+        let mut workflow = Workflow::new(
+            "w".into(),
+            "Clean Up".into(),
+            Template::CleanedText,
+            Trigger::manual(),
+            "2026-12-03T00:00:00Z",
+        );
+        workflow.behavior.provider_id = Some("com.typewhisper.claude".into());
+        workflow.behavior.cloud_model = Some("claude-opus-4-8".into());
+        workflow.behavior.effort_id = Some("high".into());
+        workflow
+    }
+
+    #[test]
+    fn keeps_a_windows_workflows_provider_model_and_effort_after_another_choice() {
+        let providers = providers();
+        let workflow = from_windows();
+        let original = workflow.language_model();
+        let row = |ids: &[Option<String>], id: &str| {
+            ids.iter()
+                .position(|row| row.as_deref() == Some(id))
+                .unwrap()
+        };
+        // Opened: Claude, under the plugin's ID.
+        let (ids, titles, selected) = provider_rows(&providers, original.0, original.0);
+        assert_eq!(selected, row(&ids, "com.typewhisper.claude"));
+        assert_eq!(titles[selected], "Claude");
+        // Groq chosen, with none of the workflow's model and effort, and
+        // the list built again as a plugin answers.
+        let groq = row(&ids, "Groq");
+        assert_eq!(
+            own_choices(&providers, Some("Groq"), original),
+            (None, None)
+        );
+        let (ids, _, selected) = provider_rows(&providers, Some("Groq"), original.0);
+        assert_eq!(selected, groq);
+        // Claude chosen again: saved as it was, with its model and effort.
+        let claude = ids[row(&ids, "com.typewhisper.claude")].clone();
+        let (model, effort) = own_choices(&providers, claude.as_deref(), original);
+        let mut draft = workflow.clone();
+        set_language_model(&mut draft, true, original.0, claude, model, effort);
+        assert_eq!(draft, workflow);
+        assert_eq!(
+            draft.language_model(),
+            (
+                Some("com.typewhisper.claude"),
+                Some("claude-opus-4-8"),
+                Some("high")
+            )
+        );
+    }
+
+    #[test]
+    fn takes_either_id_of_a_provider_as_the_same_choice() {
+        let providers = providers();
+        let workflow = from_windows();
+        let original = workflow.language_model();
+        // The provider's ID, as macOS saves it, selects the same row.
+        let (ids, _, selected) = provider_rows(&providers, Some("Claude"), original.0);
+        assert_eq!(ids[selected].as_deref(), Some("com.typewhisper.claude"));
+        assert_eq!(
+            own_choices(&providers, Some("Claude"), original),
+            (Some("claude-opus-4-8".into()), Some("high".into()))
+        );
+        assert_eq!(own_choices(&providers, None, original), (None, None));
+        assert!(same_choice(&providers, None, None));
+        assert!(!same_choice(&providers, None, Some("Claude")));
+        // A provider that is gone stays listed while another is chosen.
+        let groq_only = [of_plugin("Groq", "com.typewhisper.groq")];
+        let (ids, titles, selected) = provider_rows(&groq_only, Some("Groq"), original.0);
+        assert_eq!(ids[selected].as_deref(), Some("Groq"));
+        assert_eq!(
+            ids.last().unwrap().as_deref(),
+            Some("com.typewhisper.claude")
+        );
+        assert_eq!(
+            titles.last().unwrap(),
+            "com.typewhisper.claude (not available)"
+        );
+    }
+
+    #[test]
+    fn saves_a_model_and_effort_only_with_a_provider_of_its_own() {
+        // The default language model chosen instead of the workflow's own.
+        let mut workflow = from_windows();
+        set_language_model(
+            &mut workflow,
+            true,
+            Some("com.typewhisper.claude"),
+            None,
+            Some("claude-opus-4-8".into()),
+            Some("high".into()),
+        );
+        assert_eq!(workflow.language_model(), (None, None, None));
+        // A workflow that had no provider keeps what the file says, as
+        // macOS does.
+        let mut workflow = from_windows();
+        set_language_model(
+            &mut workflow,
+            true,
+            None,
+            None,
+            Some("claude-opus-4-8".into()),
+            Some("high".into()),
+        );
+        assert_eq!(
+            workflow.language_model(),
+            (None, Some("claude-opus-4-8"), Some("high"))
+        );
+        let mut workflow = from_windows();
+        set_language_model(
+            &mut workflow,
+            false,
+            Some("com.typewhisper.claude"),
+            Some("Groq".into()),
+            Some("llama".into()),
+            None,
+        );
+        assert_eq!(workflow.language_model(), (None, None, None));
     }
 }

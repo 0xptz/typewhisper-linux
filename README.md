@@ -81,16 +81,19 @@ runs it as `flatpak run com.typewhisper.TypeWhisper <command>`.
 | `crates/tw-plugin-catalog` | Reads and checks the plugin catalog and picks how this installation gets each plugin; the format is in [docs/plugin-catalog.md](docs/plugin-catalog.md) |
 | `crates/tw-openai-transcription` | Speech to text over OpenAI-style `/audio/transcriptions` endpoints, shared by the cloud plugins |
 | `crates/tw-cloud-plugin` | The plugin process of the cloud transcription plugins: settings, recording, long recordings in parts |
+| `crates/tw-cloud-llm` | The language models of the cloud plugins: requests to their services, model lists and the plugin process of a plugin that has only language models |
 | `crates/tw-openai-compatible` | Server profiles of the OpenAI-compatible engine and the rules its requests follow, shared by the app and the plugin |
 | `plugins/parakeet` | NVIDIA Parakeet through sherpa-onnx, as a plugin process |
 | `plugins/whisper-cpp` | OpenAI Whisper through whisper.cpp, as a plugin process |
 | `plugins/assemblyai` | AssemblyAI's speech to text, as a plugin process |
+| `plugins/cerebras` | Cerebras' language models for workflows, as a plugin process |
+| `plugins/claude` | Anthropic's Claude models for workflows, as a plugin process |
 | `plugins/cohere` | Cohere Transcribe, as a plugin process |
 | `plugins/deepgram` | Deepgram's Nova models, as a plugin process |
 | `plugins/elevenlabs` | ElevenLabs' Scribe models, as a plugin process |
 | `plugins/gemini` | Google's Gemini Transcribe, as a plugin process |
 | `plugins/gladia` | Gladia's speech to text, as a plugin process |
-| `plugins/groq` | Groq's hosted Whisper models, as a plugin process |
+| `plugins/groq` | Groq's hosted Whisper models and language models, as a plugin process |
 | `plugins/mistral` | Mistral's Voxtral transcription models, as a plugin process |
 | `plugins/openai` | OpenAI's transcription models, such as GPT Transcribe, as a plugin process |
 | `plugins/openrouter` | Speech to text models of OpenRouter's providers, such as Whisper and Chirp, as a plugin process |
@@ -161,9 +164,9 @@ target/release/typewhisper
 ```
 
 The script builds the release, installs a `.desktop` file that points at it and
-copies the Parakeet, Whisper, AssemblyAI, Cohere, Deepgram, ElevenLabs, Gemini,
-Gladia, Groq, Mistral, OpenAI, OpenAI-compatible, OpenRouter, Speechmatics and
-xAI plugins to `~/.local/share/typewhisper/plugins`. The desktop portals refuse an app ID
+copies the Parakeet, Whisper, AssemblyAI, Cerebras, Claude, Cohere, Deepgram,
+ElevenLabs, Gemini, Gladia, Groq, Mistral, OpenAI, OpenAI-compatible, OpenRouter,
+Speechmatics and xAI plugins to `~/.local/share/typewhisper/plugins`. The desktop portals refuse an app ID
 without a matching `.desktop` file. In the window, set up the hotkeys, allow
 typing (on GNOME, switch on "Allow Remote Interaction" in the dialog) and
 download the speech model. Under Engine, pick Whisper and one of its models to
@@ -171,7 +174,8 @@ dictate with it instead of Parakeet, or a cloud service such as Groq or OpenAI
 with your API key. For a
 server with OpenAI's API, such as LM Studio, Ollama or vLLM, add a profile
 under OpenAI Compatible, then pick OpenAI Compatible and the profile under
-Engine.
+Engine. Workflows use the language models of Claude, Cerebras, Groq or an
+OpenAI Compatible profile once their plugin has an API key.
 
 Flatpak:
 
@@ -192,6 +196,8 @@ manifests in `packaging/flatpak/`:
 | `com.typewhisper.TypeWhisper.Plugin.Parakeet` | NVIDIA Parakeet, on this computer |
 | `com.typewhisper.TypeWhisper.Plugin.Whisper` | Whisper through whisper.cpp, on this computer |
 | `com.typewhisper.TypeWhisper.Plugin.AssemblyAI` | AssemblyAI's cloud |
+| `com.typewhisper.TypeWhisper.Plugin.Cerebras` | Cerebras' cloud, for workflows only |
+| `com.typewhisper.TypeWhisper.Plugin.Claude` | Anthropic's cloud, for workflows only |
 | `com.typewhisper.TypeWhisper.Plugin.Cohere` | Cohere's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.Deepgram` | Deepgram's cloud |
 | `com.typewhisper.TypeWhisper.Plugin.ElevenLabs` | ElevenLabs' cloud |
