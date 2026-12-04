@@ -30,6 +30,7 @@ use zbus::export::async_trait::async_trait;
 
 /// The most file descriptors Linux passes in one message (`SCM_MAX_FD`).
 const MAX_FDS: usize = 253;
+const ANSWER_WAIT_LIMIT: Duration = Duration::from_secs(5);
 
 /// The session bus, from `DBUS_SESSION_BUS_ADDRESS` or else
 /// `$XDG_RUNTIME_DIR/bus`, as zbus finds it.
@@ -193,7 +194,12 @@ impl WriteHalf for Writer {
         let (before, rest) = buffer.split_at(begin);
         write_all(&self.stream, before, fds).await?;
         let fds = if before.is_empty() { fds } else { &[] };
-        wait_for_answers(&self.stream, commands + count_lines(before)).await?;
+        wait_for_answers(
+            &self.stream,
+            commands + count_lines(before),
+            ANSWER_WAIT_LIMIT,
+        )
+        .await?;
         self.handshake = None;
         write_all(&self.stream, rest, fds).await?;
         Ok(buffer.len())
@@ -207,6 +213,10 @@ impl WriteHalf for Writer {
     }
 
     fn can_pass_unix_fd(&self) -> bool {
+        true
+    }
+
+    fn can_resume_writes(&self) -> bool {
         true
     }
 }
@@ -240,27 +250,38 @@ async fn write_all(
 
 /// Waits until the bus has sent `lines` answers, without taking them off the
 /// socket: zbus reads them once it has written the whole handshake. Stops
-/// early when the bus closes the connection, which zbus then reports.
-async fn wait_for_answers(stream: &Async<UnixStream>, lines: usize) -> io::Result<()> {
-    let mut before = 0;
-    loop {
-        let mut buffer = [0u8; 1024];
-        let read = stream
-            .read_with(|s| {
-                rustix::net::recv(s.as_fd(), &mut buffer[..], RecvFlags::PEEK)
-                    .map(|(read, _)| read)
-                    .map_err(io::Error::from)
-            })
-            .await?;
-        if read == 0 || read == buffer.len() || count_lines(&buffer[..read]) >= lines {
-            return Ok(());
+/// after five seconds if the bus leaves an incomplete answer on the socket;
+/// zbus then reads the answer and reports the error.
+async fn wait_for_answers(
+    stream: &Async<UnixStream>,
+    lines: usize,
+    limit: Duration,
+) -> io::Result<()> {
+    let answers = async {
+        let mut before = 0;
+        loop {
+            let mut buffer = [0u8; 1024];
+            let read = stream
+                .read_with(|s| {
+                    rustix::net::recv(s.as_fd(), &mut buffer[..], RecvFlags::PEEK)
+                        .map(|(read, _)| read)
+                        .map_err(io::Error::from)
+                })
+                .await?;
+            if read == 0 || read == buffer.len() || count_lines(&buffer[..read]) >= lines {
+                return Ok(());
+            }
+            // Part of the answers is in, and the socket stays readable while it
+            // waits to be read; the rest follows in a moment.
+            if read == before {
+                Timer::after(Duration::from_millis(1)).await;
+            }
+            before = read;
         }
-        // Part of the answers is in, and the socket stays readable while it
-        // waits to be read; the rest follows in a moment.
-        if read == before {
-            Timer::after(Duration::from_millis(1)).await;
-        }
-        before = read;
+    };
+    match futures_util::future::select(Box::pin(answers), Box::pin(Timer::after(limit))).await {
+        futures_util::future::Either::Left((result, _)) => result,
+        futures_util::future::Either::Right(_) => Ok(()),
     }
 }
 
@@ -308,6 +329,28 @@ fn receive(fd: BorrowedFd<'_>, buffer: &mut [u8]) -> io::Result<(usize, Vec<Owne
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_answers_from_a_closed_bus_do_not_stall() {
+        use std::io::Write;
+
+        let (client, mut bus) = UnixStream::pair().unwrap();
+        bus.write_all(b"REJECTED\r\n").unwrap();
+        drop(bus);
+        let client = Async::new(client).unwrap();
+
+        let result = async_io::block_on(async {
+            futures_util::future::select(
+                Box::pin(wait_for_answers(&client, 2, Duration::from_millis(50))),
+                Box::pin(Timer::after(Duration::from_secs(1))),
+            )
+            .await
+        });
+        assert!(matches!(
+            result,
+            futures_util::future::Either::Left((Ok(()), _))
+        ));
+    }
 
     #[test]
     fn parses_unix_addresses() {

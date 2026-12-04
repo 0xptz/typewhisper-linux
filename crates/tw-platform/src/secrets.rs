@@ -244,8 +244,6 @@ impl SecretStore {
     }
 }
 
-/// A locked keyring asks the user for its password; the login keyring is
-/// usually unlocked already.
 /// The file that `oo7::Keyring::new` keeps the keyring in inside Flatpak,
 /// `keyrings/default.keyring` in the data folder (oo7's `default_path`, which
 /// it does not export).
@@ -284,6 +282,8 @@ async fn portal_secret(connection: &ashpd::zbus::Connection) -> Result<oo7::Secr
     Ok(oo7::Secret::blob(secret))
 }
 
+/// A locked keyring asks the user for its password; the login keyring is
+/// usually unlocked already.
 async fn unlock(keyring: &oo7::Keyring) -> Result<(), SecretError> {
     if keyring.is_locked().await? {
         keyring.unlock().await?;
