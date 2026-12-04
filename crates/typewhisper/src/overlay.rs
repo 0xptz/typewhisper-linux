@@ -602,10 +602,12 @@ pub struct Overlay {
 impl Overlay {
     /// `None` when the compositor has no layer shell, as on GNOME and X11.
     pub fn new() -> Option<Self> {
-        if !gtk4_layer_shell::is_supported() {
+        let display = gdk::Display::default()?;
+        // gtk-layer-shell asks for the Wayland display with an assertion,
+        // which logs a CRITICAL on X11 before it says it has no layer shell.
+        if display.type_().name() != "GdkWaylandDisplay" || !gtk4_layer_shell::is_supported() {
             return None;
         }
-        let display = gdk::Display::default()?;
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
         gtk::style_context_add_provider_for_display(
