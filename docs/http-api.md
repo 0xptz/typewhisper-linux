@@ -2,9 +2,9 @@
 
 The app serves the local HTTP API of the macOS and Windows apps, with the same
 routes, answers and discovery file, so the command line tool, scripts and
-other local tools work the same way on all three. This first version covers
-status, models, file transcription and dictation control. History,
-dictionary, profiles, workflows and the recorder follow with those features.
+other local tools work the same way on all three. It covers status, models,
+file transcription, dictation control, workflows and the language models of
+Workflows. History, dictionary and the recorder follow with those features.
 
 ## Turning it on
 
@@ -47,21 +47,29 @@ Errors use the format of the other apps:
 `{"error": {"code": "conflict", "message": "…"}}`, with the codes
 `bad_request` (400), `unauthorized` (401), `forbidden` (403), `not_found`
 (404), `method_not_allowed` (405), `conflict` (409), `payload_too_large` (413),
-`service_unavailable` (503) and `error` for the rest.
+`service_unavailable` (503) and `error` for the rest. The routes for text use
+the codes of the macOS app as well, listed under
+[Workflows and language models](#workflows-and-language-models).
 
 ## Routes
 
 | Route | Answer |
 | --- | --- |
-| `GET /v1/status` | `status` (`ready` or `no_model`), `engine`, `model`, `api_version`, and what this app supports |
+| `GET /v1/status` | `status` (`ready` or `no_model`), `engine`, `model`, `api_version`, and what this app supports, with `supports_workflow_dictation` and the `capabilities` `transcribe`, `llm` and `workflows` as on macOS |
 | `GET /v1/models` | The models of the engine in use, in the format of the macOS app, with `selected`, and `downloaded` and `loaded` for local engines |
 | `GET /v1/capabilities` | The routes, response formats, the upload limit and whether the token is required |
 | `POST /v1/transcribe` | Transcribes uploaded audio: a multipart form with the audio in `file`, or the audio as the body with the options in `X-…` headers (macOS) or the query (Windows) |
 | `POST /v1/transcribe/local-file` | Transcribes a file the app can read: `{"path": "/absolute/file.wav", …}` with the options as JSON fields |
-| `POST /v1/dictation/start` | Starts a dictation as a hotkey does; its text is inserted. Returns the session `id` |
+| `POST /v1/dictation/start` | Starts a dictation as a hotkey does; its text is inserted. Returns the session `id`. `{"workflow_id": "…"}` runs that workflow on it |
 | `POST /v1/dictation/stop` | Stops the recording, also one a hotkey started |
-| `GET /v1/dictation/status` | `state` (`idle`, `recording`, `processing`), `is_recording`, `active_model` |
+| `GET /v1/dictation/status` | `state` (`idle`, `recording`, `processing`), `is_recording`, `active_model`, and during a dictation `active_workflow` and `active_workflow_id` |
 | `GET /v1/dictation/transcription?id=…` | The session's `status` (`recording`, `processing`, `completed`, `failed`) with its `transcription` or `error`; the last 32 sessions are kept |
+| `GET /v1/workflows` | The enabled workflows that process text: `id`, `name`, `template` |
+| `POST /v1/workflows/run` | Runs a workflow on a text: `{"workflow_id": "…", "text": "…"}`, optionally with `language`. Returns `text`, `workflow_id`, `workflow_name` |
+| `GET /v1/llm/models` | The language models of the enabled plugins that the managed settings offer: `provider_id`, `provider_name`, `model_id`, `name`, `ready` |
+| `POST /v1/llm/process` | Runs a prompt: `{"system_prompt": "…", "text": "…"}`, optionally with `provider_id` and `model_id`. Returns `text` |
+| `GET /v1/rules`, `GET /v1/profiles` | Every workflow under the names of earlier versions, in both `rules` and `profiles` |
+| `PUT /v1/rules/toggle?id=…`, `PUT /v1/profiles/toggle?id=…` | Turns a workflow on or off and saves it, as its switch on Workflows does |
 
 A transcription answers with `text`, `language`, `duration`,
 `processing_time`, `engine` and `model`, or with the text alone for
@@ -93,7 +101,48 @@ Where this app differs from the others:
   format its installed plugins read, whatever the file's extension. macOS
   refuses a local file whose extension it does not list. Audio that cannot be
   read gets 500 "Transcription failed: …", as on macOS.
-- `workflow_id` on `/v1/dictation/start` gets 404, as no workflows exist yet.
+
+## Workflows and language models
+
+`POST /v1/dictation/start` takes `workflow_id` as on macOS and Windows. An ID
+that is not a UUID gets 400, a workflow that does not exist 404 and one that is
+turned off 409 (`Workflow is disabled`). Otherwise that workflow runs on the
+dictation's text whatever its trigger, also a Manual one, and the answer adds
+`workflow_id` and `workflow_name`. Turned off or removed before the text is
+ready, the dictation gets the workflow it would get without the ID, as on
+macOS. `/v1/dictation/status` names the workflow of the dictation that runs.
+
+A dictation's `transcription` has `text`, the text that was inserted, and
+`raw_text`, the engine's text with numbers, dates and times written as in
+every transcription, as macOS keeps it raw. The workflow, its language model,
+spoken punctuation, snippets and dictionary corrections are in `text` only.
+
+`/v1/workflows/run` and `/v1/llm/process` send text to a language model as a
+dictation's workflow does, with the language models of the plugins and the
+default model set on Workflows. They follow the limits of the macOS app:
+
+- Bodies up to 512 KiB, `text` up to 400 KiB and `system_prompt` up to 32 KiB
+  (413 `payload_too_large`); an empty `text` gets 400.
+- One request at a time (429 `busy`) and 30 a minute (429 `rate_limited`).
+- An answer within two minutes, else 504 `timeout`; a result larger than
+  1 MiB gets 502 `llm_failed`.
+- A workflow that does not exist gets 404 `workflow_not_found`, one that is
+  turned off 409 `workflow_disabled`, and one without a prompt, such as a
+  plain dictation workflow, 409 `workflow_not_runnable`.
+- Without a language model that can take the request, the answer is 503
+  `llm_not_configured`; a failing language model gives 502 `llm_failed`.
+  Unlike on macOS, both name the reason.
+
+The routes for text read no dictation and insert nothing, and their results
+do not go to History. Linux translates with the language model also where
+macOS would use Apple Translate, so such a workflow runs here too.
+
+`/v1/rules` and `/v1/profiles` give each workflow with `id`, `name`,
+`is_enabled`, `priority`, `bundle_identifiers`, `url_patterns`,
+`input_language`, `language_mode` (`inherit`, `auto`, `exact` or `multiple`),
+`language_hints` and `translation_target_language`. A toggle without a valid
+`id` gets 400, one for a workflow that does not exist 404. No managed setting
+locks the workflows, on macOS either.
 
 ## Managed settings
 
@@ -112,6 +161,28 @@ the engine starts, and after it restarts, it has no model yet. The checks
 before the audio is read then leave the model out, so a transcription waits
 for the enforced model with `await_download` or gets 503 while it loads, and
 a dictation start gets 409.
+
+`/v1/workflows/run` and `/v1/llm/process` get 403 `forbidden` with the
+reason, as on macOS, when the managed settings refuse the language model the
+request would use: a cloud provider under `AllowCloudTextProcessing: false`,
+a plugin left out of `AllowedPlugins` or a provider left out of
+`AllowedLlmProviders`. An enforced language model (`LlmProviderId` and
+`LlmModelId`) takes the place of the workflow's language model, of the
+default one and of `provider_id` and `model_id`, as on macOS, and the
+request does not fall back to another. When it cannot be used, every
+request gets 403 with the reason: its plugin is not installed or turned off,
+the pair names a plugin with several providers but none of them, the
+provider does not offer the model, or other keys refuse it. A request whose
+text went out to a language model that is no longer the enforced one gets
+403 as well. A dictation's workflow, also one that `workflow_id` chose, is
+checked as for one of the hotkeys: the dictation keeps its text without the
+workflow, and the Error Log notes the reason.
+
+`/v1/llm/models` lists only what the managed settings offer, as Workflows
+does: no refused plugin or provider, and under an enforced language model
+only its provider with its model, or nothing while it cannot be used. macOS
+lists the other allowed providers too, though the enforced one takes their
+place.
 
 ## Diagnostics
 
@@ -147,6 +218,7 @@ typewhisper models
 typewhisper transcribe recording.wav --language de --json
 typewhisper transcribe - < recording.wav
 typewhisper dictation start
+typewhisper dictation start --workflow <id>
 typewhisper dictation stop
 typewhisper dictation result <id>
 typewhisper completions bash

@@ -24,7 +24,8 @@ use tw_platform::i18n::{n_, tr, tr_with};
 use tw_platform::secrets::SecretError;
 use tw_plugin_host::{InstalledPlugin, PluginError, PluginProcess};
 use tw_plugin_protocol::{
-    LLM_PROCESS, LlmProvider, LlmRequest, Manifest, PluginSettings, Temperature, error_kind,
+    LLM_PROCESS, LlmModel, LlmProvider, LlmRequest, Manifest, PluginSettings, Temperature,
+    error_kind,
 };
 use tw_workflows::ModelChoice;
 
@@ -268,6 +269,49 @@ impl Refreshes {
             self.running = false;
             false
         }
+    }
+}
+
+/// Why a workflow's request got no text: the reason in the app's language,
+/// and its kind, which the local API answers with a status of its own, as
+/// on macOS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Failure {
+    pub why: String,
+    pub kind: FailureKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FailureKind {
+    /// The managed settings do not let the text go to a language model.
+    Refused,
+    /// No language model can take it: none is set up, or the one the
+    /// workflow chose is gone or turned off.
+    Unavailable,
+    /// The language model failed, or the request is no longer wanted.
+    Failed,
+}
+
+impl Failure {
+    /// The failure for `why`, a reason [`attempt`] gave, which is
+    /// `unavailable` when it says that no language model can take the
+    /// request. Every refusal of the managed settings reaches it as the
+    /// refusal's own text.
+    pub(super) fn new(why: String, unavailable: bool) -> Self {
+        let kind = if Refusal::ALL.iter().any(|refusal| refusal.text() == why) {
+            FailureKind::Refused
+        } else if unavailable || why == turned_off() {
+            FailureKind::Unavailable
+        } else {
+            FailureKind::Failed
+        };
+        Self { why, kind }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
     }
 }
 
@@ -532,6 +576,41 @@ pub(super) fn known_providers(app: &App) -> Option<Vec<Provider>> {
     let mut providers = listed_providers(app)?;
     providers.retain(|p| refusal(app, p).is_none());
     Some(providers)
+}
+
+/// The language models the managed settings offer a request, asked for
+/// when they are not known, as [`providers`] asks for them: see
+/// [`offered`].
+pub(super) async fn offered_providers(app: &Rc<App>) -> Vec<Provider> {
+    let providers = providers(app).await;
+    let enforced = enforced_among(app, Some(&providers));
+    offered(providers, enforced, |p| refusal(app, p))
+}
+
+/// The providers among `providers`, as listed, that a request may use, as
+/// Workflows offers them: those `refused` names no reason against, with
+/// their models. Under the enforced language model `enforced`, which takes
+/// the place of every request's choice, only its provider with its model,
+/// and none while it cannot be used, as every request then gets its
+/// reason. A provider that lists no models takes the enforced one as
+/// named.
+fn offered(
+    providers: Vec<Provider>,
+    enforced: Option<Result<(Provider, String), Refusal>>,
+    refused: impl Fn(&Provider) -> Option<Refusal>,
+) -> Vec<Provider> {
+    match enforced {
+        Some(Ok((mut provider, model))) => {
+            let listed = provider.info.models.iter().find(|m| m.id == model).cloned();
+            provider.info.models = vec![listed.unwrap_or_else(|| LlmModel::new(&model, &model))];
+            vec![provider]
+        }
+        Some(Err(_)) => Vec::new(),
+        None => providers
+            .into_iter()
+            .filter(|p| refused(p).is_none())
+            .collect(),
+    }
 }
 
 /// Whether the managed settings refuse the language models of a plugin
@@ -1272,6 +1351,11 @@ fn listing(takes_settings: bool, configured: Value, initialized: &Value) -> Valu
     }
 }
 
+/// Why a request's plugin may not run: it was turned off or removed.
+fn turned_off() -> String {
+    tr("The plugin of the language model is turned off or no longer installed.")
+}
+
 /// The plugin with the ID `id` among the enabled plugins that run here, when
 /// `refused` names no reason of the managed settings against it, such as
 /// for the plugin or its text. Why not, in the app's language.
@@ -1281,9 +1365,7 @@ fn may_use(
     refused: impl Fn(&InstalledPlugin) -> Option<Refusal>,
 ) -> Result<InstalledPlugin, String> {
     let Some(plugin) = enabled.into_iter().find(|p| p.manifest.id == id) else {
-        return Err(tr(
-            "The plugin of the language model is turned off or no longer installed.",
-        ));
+        return Err(turned_off());
     };
     match refused(&plugin) {
         Some(refusal) => Err(refusal.text()),
@@ -1497,11 +1579,12 @@ pub(super) async fn process(
     app: &Rc<App>,
     request: Request,
     wanted: Wanted,
-) -> Result<String, String> {
+) -> Result<String, Failure> {
     loop {
         match attempt(app, &request, &wanted).await {
             Ok(text) => return Ok(text),
-            Err(Stop::Failed(why)) => return Err(why),
+            Err(Stop::Failed(why)) => return Err(Failure::new(why, false)),
+            Err(Stop::Unavailable(why)) => return Err(Failure::new(why, true)),
             // The plugin's settings changed before the text went out: the
             // request starts over with the providers and settings of the
             // moment.
@@ -1515,6 +1598,8 @@ pub(super) async fn process(
 enum Stop {
     /// Why there is no text, in the app's language.
     Failed(String),
+    /// Why no language model can take the request, in the app's language.
+    Unavailable(String),
     /// The plugin's settings changed before the text went out.
     StartOver,
 }
@@ -1678,7 +1763,7 @@ async fn choose_for(
         Ok(found) => found,
         Err(Some(refusal)) => return Err(refusal.text().into()),
         Err(None) => {
-            return Err(match chosen {
+            return Err(Stop::Unavailable(match chosen {
                 // A plugin the managed settings refuse as a whole lists no
                 // providers; its reason counts.
                 Some(id) => match chosen_refusal(app, id) {
@@ -1698,8 +1783,7 @@ async fn choose_for(
                     Some(refusal) => refusal.text(),
                     None => keyring.unwrap_or_else(|| tr(NO_PROVIDER)),
                 },
-            }
-            .into());
+            }));
         }
     };
     Ok(found)
@@ -1868,6 +1952,25 @@ pub(super) mod tests {
                 timeout_seconds: None,
             },
         }
+    }
+
+    #[test]
+    fn a_failure_tells_refusals_and_a_missing_model_from_other_errors() {
+        let kind = |why: String, unavailable| Failure::new(why, unavailable).kind;
+        for refusal in Refusal::ALL {
+            assert_eq!(kind(refusal.text(), false), FailureKind::Refused);
+            // A refusal is the reason also where no model is left.
+            assert_eq!(kind(refusal.text(), true), FailureKind::Refused);
+        }
+        assert_eq!(kind(turned_off(), false), FailureKind::Unavailable);
+        assert_eq!(
+            kind("No language model is set up.".into(), true),
+            FailureKind::Unavailable
+        );
+        assert_eq!(
+            kind("HTTP 500: overloaded".into(), false),
+            FailureKind::Failed
+        );
     }
 
     #[test]
@@ -2286,6 +2389,121 @@ pub(super) mod tests {
             id(choose(&providers, Some(COMPATIBLE), None, refused)),
             Ok("p1".into())
         );
+    }
+
+    /// Why the managed settings `r` refuse text for a provider of
+    /// [`pair_setup`], as [`refusal`] asks them.
+    fn llm_refusal(
+        r: &Restrictions,
+        plugins: &[InstalledPlugin],
+        provider: &Provider,
+    ) -> Option<Refusal> {
+        let m = &plugins
+            .iter()
+            .find(|p| p.manifest.id == provider.plugin_id)?
+            .manifest;
+        r.llm(&m.id, &provider.info.id, &m.locality, &m.categories)
+    }
+
+    #[test]
+    fn every_refusal_of_the_language_model_policy_is_a_refusal_for_the_api() {
+        let refused = |why: String, unavailable| Failure::new(why, unavailable).kind;
+        // A provider that `AllowedLlmProviders` leaves out, which a request
+        // or a workflow chose by its ID or its plugin's.
+        let (plugins, providers) = pair_setup();
+        let r = restrictions(json!({
+            "AllowedLlmProviders": ["com.typewhisper.openai-compatible:p2"]
+        }));
+        let policy = |p: &Provider| llm_refusal(&r, &plugins, p);
+        let chosen = |id| choose(&providers, Some(id), None, policy).map(|p| p.info.id);
+        assert_eq!(chosen("p2"), Ok("p2".into()));
+        for id in ["p1", "Claude", CLAUDE] {
+            assert_eq!(chosen(id), Err(Some(Refusal::LlmProvider)));
+        }
+        // That one, an enforced language model that cannot be used, and a
+        // request that went out before another one was enforced: each is
+        // a refusal, also where no language model is left.
+        for refusal in [
+            Refusal::LlmProvider,
+            Refusal::LlmProviderMissing,
+            Refusal::LlmProviderOff,
+            Refusal::LlmProviderUnnamed,
+            Refusal::LlmModelMissing,
+            Refusal::Blocked,
+        ] {
+            assert_eq!(refused(refusal.text(), false), FailureKind::Refused);
+            assert_eq!(refused(refusal.text(), true), FailureKind::Refused);
+        }
+        assert_eq!(refused(tr(NO_PROVIDER), true), FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn the_api_lists_only_the_language_models_the_policy_offers() {
+        let (plugins, providers) = pair_setup();
+        let listed = |policy: Value, pair: Option<(&str, &str)>| {
+            let r = restrictions(policy);
+            let enforced = pair.and_then(|(provider, model)| {
+                let pair = Pair {
+                    provider: provider.to_owned(),
+                    model: model.to_owned(),
+                };
+                pair_choice(&r, Ok(&pair), &plugins, |_| true, Some(&providers))
+            });
+            offered(providers.clone(), enforced, |p| {
+                llm_refusal(&r, &plugins, p)
+            })
+            .into_iter()
+            .map(|p| {
+                let models: Vec<String> = p.info.models.into_iter().map(|m| m.id).collect();
+                (p.info.id, models)
+            })
+            .collect::<Vec<_>>()
+        };
+        let entry = |id: &str, models: &[&str]| {
+            let models: Vec<String> = models.iter().map(|m| (*m).to_owned()).collect();
+            (id.to_owned(), models)
+        };
+        let p2 = entry("p2", &["gemma"]);
+        assert_eq!(
+            listed(json!({}), None),
+            vec![
+                entry("Claude", &["claude-sonnet-4-6", "claude-opus-5"]),
+                entry("p1", &[]),
+                p2.clone(),
+            ]
+        );
+        // An allow list, by a server profile or by the plugin.
+        let only_p2 = json!({"AllowedLlmProviders": ["com.typewhisper.openai-compatible:p2"]});
+        assert_eq!(listed(only_p2.clone(), None), vec![p2.clone()]);
+        assert_eq!(
+            listed(json!({"AllowedLlmProviders": [COMPATIBLE]}), None),
+            vec![entry("p1", &[]), p2.clone()]
+        );
+        // An enforced language model takes every request's place: only its
+        // provider and model, which a provider without models takes as
+        // named.
+        assert_eq!(
+            listed(json!({}), Some((CLAUDE, "Claude-Opus-5"))),
+            vec![entry("Claude", &["claude-opus-5"])]
+        );
+        assert_eq!(
+            listed(
+                json!({}),
+                Some(("com.typewhisper.openai-compatible:p1", "any"))
+            ),
+            vec![entry("p1", &["any"])]
+        );
+        assert_eq!(
+            listed(
+                only_p2.clone(),
+                Some(("com.typewhisper.openai-compatible:Ollama", "gemma"))
+            ),
+            vec![p2]
+        );
+        // One that cannot be used leaves none: OpenAI Compatible alone with
+        // two profiles, or a provider that the allow list refuses.
+        assert_eq!(listed(json!({}), Some((COMPATIBLE, "gemma"))), vec![]);
+        assert_eq!(listed(only_p2, Some((CLAUDE, "claude-opus-5"))), vec![]);
     }
 
     fn target(provider: &str, model: Option<&str>) -> Target {

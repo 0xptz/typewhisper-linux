@@ -82,6 +82,27 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// Every refusal, so that a refusal's text can be told from other
+    /// reasons.
+    pub const ALL: [Refusal; 16] = [
+        Refusal::Blocked,
+        Refusal::Plugin,
+        Refusal::Provider,
+        Refusal::CloudAudio,
+        Refusal::CloudText,
+        Refusal::PluginDownloads,
+        Refusal::ModelDownloads,
+        Refusal::Managed,
+        Refusal::ProviderMissing,
+        Refusal::ProviderOff,
+        Refusal::ModelMissing,
+        Refusal::LlmProvider,
+        Refusal::LlmProviderMissing,
+        Refusal::LlmProviderOff,
+        Refusal::LlmProviderUnnamed,
+        Refusal::LlmModelMissing,
+    ];
+
     pub fn text(self) -> String {
         match self {
             Refusal::Blocked => tr("This waits until your organization's settings can be applied."),
@@ -913,6 +934,32 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn all_lists_every_refusal_once() {
+        // A new refusal fails to build here until it is in `ALL`.
+        let place = |refusal| match refusal {
+            Refusal::Blocked => 0,
+            Refusal::Plugin => 1,
+            Refusal::Provider => 2,
+            Refusal::CloudAudio => 3,
+            Refusal::CloudText => 4,
+            Refusal::PluginDownloads => 5,
+            Refusal::ModelDownloads => 6,
+            Refusal::Managed => 7,
+            Refusal::ProviderMissing => 8,
+            Refusal::ProviderOff => 9,
+            Refusal::ModelMissing => 10,
+            Refusal::LlmProvider => 11,
+            Refusal::LlmProviderMissing => 12,
+            Refusal::LlmProviderOff => 13,
+            Refusal::LlmProviderUnnamed => 14,
+            Refusal::LlmModelMissing => 15,
+        };
+        for (index, refusal) in Refusal::ALL.into_iter().enumerate() {
+            assert_eq!(place(refusal), index);
+        }
     }
 
     #[test]
