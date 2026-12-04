@@ -17,10 +17,35 @@ const RETRY: Duration = Duration::from_secs(60 * 60);
 const FILE: &str = "llm-models.json";
 
 /// A model as the service lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FetchedModel {
     pub id: String,
     pub name: String,
+    /// The efforts the list names for the model, lowest first, as
+    /// OpenRouter's does; empty leaves the plugin's own.
+    pub efforts: Vec<String>,
+    /// The effort the model uses without one, as the list names it.
+    pub default_effort: Option<String>,
+    /// The model reasons, as OpenRouter's list says, so its answer needs
+    /// room for the reasoning too.
+    pub reasons: bool,
+    /// The most tokens the model writes in one answer, reasoning included,
+    /// as the list names them.
+    pub max_output_tokens: Option<u32>,
+    /// The tokens of the model's context, prompt and answer together, as
+    /// the list names them.
+    pub context_tokens: Option<u32>,
+}
+
+impl FetchedModel {
+    /// A model without efforts of its own.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -57,6 +82,17 @@ impl Cache {
                         (!id.is_empty()).then(|| FetchedModel {
                             id: id.to_owned(),
                             name: m["name"].as_str().unwrap_or(id).to_owned(),
+                            efforts: m["efforts"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect(),
+                            default_effort: m["defaultEffort"].as_str().map(str::to_owned),
+                            reasons: m["reasons"].as_bool().unwrap_or(false),
+                            max_output_tokens: tokens(&m["maxOutputTokens"]),
+                            context_tokens: tokens(&m["contextTokens"]),
                         })
                     })
                     .collect(),
@@ -135,14 +171,38 @@ impl Cache {
     }
 }
 
+/// A token count of the kept list.
+fn tokens(value: &Value) -> Option<u32> {
+    value.as_u64().and_then(|n| u32::try_from(n).ok())
+}
+
 fn save(file: &std::path::Path, models: &[FetchedModel], at: SystemTime) {
     let seconds = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let json = json!({
-        "fetchedAt": seconds,
-        "models": models.iter().map(|m| json!({"id": m.id, "name": m.name})).collect::<Vec<_>>(),
-    });
+    let listed: Vec<Value> = models
+        .iter()
+        .map(|m| {
+            let mut model = json!({"id": m.id, "name": m.name});
+            if !m.efforts.is_empty() {
+                model["efforts"] = json!(m.efforts);
+            }
+            if let Some(effort) = &m.default_effort {
+                model["defaultEffort"] = json!(effort);
+            }
+            if m.reasons {
+                model["reasons"] = json!(true);
+            }
+            if let Some(tokens) = m.max_output_tokens {
+                model["maxOutputTokens"] = json!(tokens);
+            }
+            if let Some(tokens) = m.context_tokens {
+                model["contextTokens"] = json!(tokens);
+            }
+            model
+        })
+        .collect();
+    let json = json!({"fetchedAt": seconds, "models": listed});
     let written = file
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
@@ -177,5 +237,36 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert!(cache.models().is_empty());
         assert!(!dir.join(FILE).exists());
+    }
+
+    #[test]
+    fn keeps_the_efforts_a_list_names() {
+        let dir = std::env::temp_dir().join(format!("tw-cloud-llm-efforts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let thinker = FetchedModel {
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: Some("high".into()),
+            reasons: true,
+            max_output_tokens: Some(32_768),
+            context_tokens: Some(131_072),
+            ..FetchedModel::new("thinker", "Thinker")
+        };
+        let plain = FetchedModel::new("plain", "Plain");
+        let fetched = vec![thinker.clone(), plain.clone()];
+        let cache = Cache::load(dir.clone());
+        cache.refresh_if_stale(move || Some(Ok(fetched)));
+        cache.wait();
+        let saved: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert_eq!(
+            saved["models"],
+            json!([
+                {"id": "thinker", "name": "Thinker", "efforts": ["low", "high"], "defaultEffort": "high",
+                 "reasons": true, "maxOutputTokens": 32_768, "contextTokens": 131_072},
+                {"id": "plain", "name": "Plain"}
+            ])
+        );
+        assert_eq!(Cache::load(dir.clone()).models(), [thinker, plain]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
