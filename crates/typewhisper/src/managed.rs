@@ -7,6 +7,7 @@ use tw_platform::i18n::{tr, tr_with};
 use tw_platform::policy::{self, Definition, OnLinux, Snapshot, Status, Value};
 use tw_platform::settings::{self, Settings};
 use tw_plugin_host::InstalledPlugin;
+use tw_plugin_protocol::TranscriptionOptions;
 
 use crate::engine_setup::{EngineSetup, ModelInfo, ModelState};
 
@@ -440,6 +441,50 @@ impl Restrictions {
             None => self
                 .plugin(id, locality, categories)
                 .or_else(|| self.engine(id, locality)),
+        }
+    }
+
+    /// `options` as they may go with audio to an engine of this locality:
+    /// without the dictionary terms where the cloud key for text keeps text
+    /// on the computer and the engine does not run on it. The terms are
+    /// text, so `AllowCloudTextProcessing` decides, not
+    /// `AllowCloudTranscription`. As `allowsPromptText` on macOS, which
+    /// leaves out the prompt and the term hints.
+    pub fn sendable_options(
+        &self,
+        locality: &str,
+        mut options: TranscriptionOptions,
+    ) -> TranscriptionOptions {
+        if self.cloud_text(locality).is_some() {
+            options.prompt = None;
+        }
+        options
+    }
+
+    /// What a dictation may send to `running`, the engine that runs and the
+    /// model it has loaded, checked right before its audio goes: why
+    /// [`Self::audio`] refuses it, else `options` as
+    /// [`Self::sendable_options`] leaves them for the engine. Without an
+    /// engine that runs, nothing is refused and the engine counts as not
+    /// local. Recovered recordings and the API's transcriptions go the same
+    /// way.
+    pub fn dictation_options(
+        &self,
+        running: Option<(&InstalledPlugin, Option<&str>)>,
+        options: TranscriptionOptions,
+    ) -> Result<TranscriptionOptions, Refusal> {
+        let Some((engine, model)) = running else {
+            return Ok(self.sendable_options("", options));
+        };
+        let manifest = &engine.manifest;
+        match self.audio(
+            &manifest.id,
+            &manifest.locality,
+            &manifest.categories,
+            model,
+        ) {
+            Some(refusal) => Err(refusal),
+            None => Ok(self.sendable_options(&manifest.locality, options)),
         }
     }
 
@@ -883,6 +928,98 @@ mod tests {
         assert_eq!(
             unreadable.audio("com.typewhisper.parakeet", "local", &transcription, None),
             Some(Refusal::Blocked)
+        );
+    }
+
+    #[test]
+    fn dictionary_terms_stay_on_the_computer_without_cloud_text() {
+        let asked = TranscriptionOptions {
+            language: Some("de".to_owned()),
+            translate: true,
+            prompt: Some("TypeWhisper, Parakeet".to_owned()),
+            ..TranscriptionOptions::default()
+        };
+        let sent = |r: &Restrictions, locality: &str| r.sendable_options(locality, asked.clone());
+        let without_terms = TranscriptionOptions {
+            prompt: None,
+            ..asked.clone()
+        };
+        let open = Restrictions::default();
+        for locality in ["local", "cloud", "configurable", ""] {
+            assert_eq!(sent(&open, locality), asked, "{locality}");
+        }
+        let text = restrictions(json!({"AllowCloudTextProcessing": false}));
+        assert_eq!(sent(&text, "local"), asked);
+        // As on macOS, only `local` counts as on the computer. The audio
+        // still goes, with the language and the task.
+        for locality in ["cloud", "configurable", ""] {
+            assert_eq!(sent(&text, locality), without_terms, "{locality}");
+        }
+        assert_eq!(text.engine("com.typewhisper.groq", "cloud"), None);
+        // Only the cloud key for text decides.
+        let audio = restrictions(json!({"AllowCloudTranscription": false}));
+        assert_eq!(sent(&audio, "cloud"), asked);
+        // A value that cannot be read keeps them until it can, also locally.
+        let broken = restrictions(json!({"AllowCloudTextProcessing": "no"}));
+        assert_eq!(sent(&broken, "local"), without_terms);
+        let unreadable = Restrictions::new(&validate(Reading::Unreadable("x".to_owned())));
+        assert_eq!(sent(&unreadable, "local"), without_terms);
+    }
+
+    #[test]
+    fn a_dictation_sends_the_terms_only_where_text_may_go() {
+        let asked = TranscriptionOptions {
+            language: Some("en".to_owned()),
+            prompt: Some("TypeWhisper".to_owned()),
+            ..TranscriptionOptions::default()
+        };
+        let without_terms = TranscriptionOptions {
+            prompt: None,
+            ..asked.clone()
+        };
+        let groq = engine("com.typewhisper.groq", "cloud");
+        let whisper = engine("com.typewhisper.whisper-cpp", "local");
+        let cloud = Some((&groq, Some("whisper-large-v3")));
+        let local = Some((&whisper, Some("small")));
+        // Dictations, recovered recordings and the API's transcriptions
+        // send the terms only to an engine that may get text.
+        let text = restrictions(json!({"AllowCloudTextProcessing": false}));
+        assert_eq!(
+            text.dictation_options(cloud, asked.clone()),
+            Ok(without_terms.clone())
+        );
+        assert_eq!(
+            text.dictation_options(local, asked.clone()),
+            Ok(asked.clone())
+        );
+        // Without an engine that runs, it is not known to be local.
+        assert_eq!(
+            text.dictation_options(None, asked.clone()),
+            Ok(without_terms)
+        );
+        let open = Restrictions::default();
+        assert_eq!(
+            open.dictation_options(cloud, asked.clone()),
+            Ok(asked.clone())
+        );
+        // Where the audio may not go, nothing goes.
+        let audio = restrictions(json!({"AllowCloudTranscription": false}));
+        assert_eq!(
+            audio.dictation_options(cloud, asked.clone()),
+            Err(Refusal::CloudAudio)
+        );
+        assert_eq!(
+            audio.dictation_options(local, asked.clone()),
+            Ok(asked.clone())
+        );
+        let enforced = restrictions(json!({
+            "TranscriptionProviderId": "com.typewhisper.whisper-cpp",
+            "TranscriptionModelId": "small",
+        }));
+        let tiny = Some((&whisper, Some("tiny")));
+        assert_eq!(
+            enforced.dictation_options(tiny, asked.clone()),
+            Err(Refusal::Managed)
         );
     }
 
