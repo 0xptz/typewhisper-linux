@@ -228,6 +228,8 @@ struct State {
     /// The desktop bound Esc without a key, so it cannot cancel; Advanced
     /// says so. Checked again at each dictation.
     escape_unassigned: bool,
+    /// Without a key because another app holds Esc, in an X11 session.
+    escape_taken: bool,
     /// kglobalacceld on KDE Plasma, which takes Esc while a dictation runs,
     /// and what the app asked it for.
     kglobalaccel: Option<Rc<KGlobalAccel>>,
@@ -1549,6 +1551,9 @@ impl App {
         let state = self.state.borrow();
         let note = match route {
             EscapeRoute::None => EscapeNote::NeedsExtension,
+            EscapeRoute::Portal if state.escape_unassigned && state.escape_taken => {
+                EscapeNote::Taken
+            }
             EscapeRoute::Portal if state.escape_unassigned => EscapeNote::NoKey,
             EscapeRoute::KGlobalAccel if state.escape_grab.refused() => EscapeNote::Taken,
             _ => EscapeNote::None,
@@ -3528,9 +3533,11 @@ async fn bind_hotkeys(app: Rc<App>, list: Vec<Hotkey>) {
         match ShortcutSession::bind(&connection, &hotkeys::new_bindings(&list)).await {
             Ok((session, bindings, signals)) => {
                 let configurable = session.can_configure();
-                app.hotkeys
-                    .borrow_mut()
-                    .bound(&list, &bindings, configurable);
+                {
+                    let mut hotkeys = app.hotkeys.borrow_mut();
+                    hotkeys.bound(&list, &bindings, configurable);
+                    hotkeys.set_taken(session.taken_keys());
+                }
                 let listener = glib::spawn_future_local(hear_hotkeys(Rc::clone(&app), signals));
                 let mut state = app.state.borrow_mut();
                 state.keys_generation += 1;
@@ -3542,7 +3549,7 @@ async fn bind_hotkeys(app: Rc<App>, list: Vec<Hotkey>) {
                 Some(fallback) => list = fallback,
                 None => break,
             },
-            Err(BindError::Portal(error)) => {
+            Err(error @ (BindError::Portal(_) | BindError::X11(_))) => {
                 app.hotkeys.borrow_mut().failed(error.to_string());
                 break;
             }
@@ -3667,13 +3674,19 @@ fn open_escape_session(app: &Rc<App>) {
                 Ok((session, bindings, _)) if !escape_has_key(&bindings) => {
                     // The user cleared Esc in the dialog or in the desktop's
                     // settings; the next dictation looks again.
+                    // In an X11 session, another app may hold Esc.
+                    let taken = !session.taken_keys().is_empty();
                     let _ = session.close().await;
                     let mut state = app.state.borrow_mut();
                     state.escape_unassigned = true;
+                    state.escape_taken = taken;
                     state.escape_failed = true;
                 }
                 Ok((session, _, mut signals)) => {
-                    app.state.borrow_mut().escape_unassigned = false;
+                    let mut state = app.state.borrow_mut();
+                    state.escape_unassigned = false;
+                    state.escape_taken = false;
+                    drop(state);
                     let heard = glib::clone!(
                         #[strong]
                         app,

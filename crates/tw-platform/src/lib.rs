@@ -23,6 +23,7 @@ pub mod secrets;
 pub mod settings;
 pub mod shortcuts;
 pub mod sound;
+pub mod x11;
 
 /// The D-Bus library the portal types use, for callers that hold a connection.
 pub use ashpd::zbus;

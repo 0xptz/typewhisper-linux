@@ -470,6 +470,7 @@ fn notice_token(notice: &Notice) -> &'static str {
         Notice::Failed(_) => "failed",
         Notice::Missing => "missing",
         Notice::NoKey => "noKey",
+        Notice::Taken(_) => "taken",
         Notice::Paused(_) => "paused",
     }
 }

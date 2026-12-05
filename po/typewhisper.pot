@@ -2063,6 +2063,15 @@ msgstr ""
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr ""
 
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app or a desktop shortcut uses {keys}. Free it in the desktop's keyboard settings, then try again."
+msgstr ""
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/engine.rs crates/typewhisper/src/pages/mod.rs
+msgid "Try Again"
+msgstr ""
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -3752,10 +3761,6 @@ msgstr ""
 
 #: crates/typewhisper/src/pages/engine.rs
 msgid "Loading"
-msgstr ""
-
-#: crates/typewhisper/src/pages/engine.rs crates/typewhisper/src/pages/mod.rs
-msgid "Try Again"
 msgstr ""
 
 #: crates/typewhisper/src/pages/file_transcription.rs

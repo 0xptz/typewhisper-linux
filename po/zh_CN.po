@@ -2060,6 +2060,15 @@ msgstr "添加之前，桌面的对话框已被关闭。"
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr "未分配按键。请在桌面的键盘设置中分配一个。"
 
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app or a desktop shortcut uses {keys}. Free it in the desktop's keyboard settings, then try again."
+msgstr "另一个应用或桌面快捷键占用了 {keys}。请在桌面的键盘设置中释放它，然后重试。"
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/engine.rs crates/typewhisper/src/pages/mod.rs
+msgid "Try Again"
+msgstr "重试"
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -3750,10 +3759,6 @@ msgstr "下载"
 #: crates/typewhisper/src/pages/engine.rs
 msgid "Loading"
 msgstr "加载中"
-
-#: crates/typewhisper/src/pages/engine.rs crates/typewhisper/src/pages/mod.rs
-msgid "Try Again"
-msgstr "重试"
 
 #: crates/typewhisper/src/pages/file_transcription.rs
 msgid "Set up an engine on Dictation to transcribe files."
