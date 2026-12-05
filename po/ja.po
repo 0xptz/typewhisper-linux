@@ -1711,6 +1711,11 @@ msgstr "{engine} をエンジンとして選択している場合、録音した
 msgid "{engine} rejected the API key. Replace it in the TypeWhisper window."
 msgstr "{engine} がAPIキーを拒否しました。TypeWhisperのウィンドウでキーを置き換えてください。"
 
+#. Leave {detail} and {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "{engine} could not complete the request: {detail}"
+msgstr "{engine} がリクエストを完了できませんでした: {detail}"
+
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "This {engine} key does not have permission for the request."
@@ -1735,11 +1740,6 @@ msgstr "{engine} に接続できませんでした。インターネット接続
 #: crates/typewhisper/src/cloud.rs
 msgid "Recording exceeds {engine}'s upload limit. Use a shorter recording."
 msgstr "録音が {engine} のアップロード上限を超えています。より短い録音を使用してください。"
-
-#. Leave {detail} and {engine} as it is.
-#: crates/typewhisper/src/cloud.rs
-msgid "{engine} could not complete the request: {detail}"
-msgstr "{engine} がリクエストを完了できませんでした: {detail}"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs

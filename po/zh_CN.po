@@ -1711,6 +1711,11 @@ msgstr "选择 {engine} 作为引擎时，录制的音频会发送到 {engine} �
 msgid "{engine} rejected the API key. Replace it in the TypeWhisper window."
 msgstr "{engine} 拒绝了该 API 密钥。请在 TypeWhisper 窗口中更换。"
 
+#. Leave {detail} and {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "{engine} could not complete the request: {detail}"
+msgstr "{engine} 无法完成请求：{detail}"
+
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "This {engine} key does not have permission for the request."
@@ -1735,11 +1740,6 @@ msgstr "无法连接 {engine}。请检查你的网络连接。"
 #: crates/typewhisper/src/cloud.rs
 msgid "Recording exceeds {engine}'s upload limit. Use a shorter recording."
 msgstr "录音超出 {engine} 的上传限制。请使用较短的录音。"
-
-#. Leave {detail} and {engine} as it is.
-#: crates/typewhisper/src/cloud.rs
-msgid "{engine} could not complete the request: {detail}"
-msgstr "{engine} 无法完成请求：{detail}"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs

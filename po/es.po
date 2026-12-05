@@ -1714,6 +1714,11 @@ msgstr "Cuando {engine} es el motor seleccionado, el audio grabado se envía a {
 msgid "{engine} rejected the API key. Replace it in the TypeWhisper window."
 msgstr "{engine} rechazó la clave de API. Sustitúyela en la ventana de TypeWhisper."
 
+#. Leave {detail} and {engine} as it is.
+#: crates/typewhisper/src/cloud.rs
+msgid "{engine} could not complete the request: {detail}"
+msgstr "{engine} no pudo completar la solicitud: {detail}"
+
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
 msgid "This {engine} key does not have permission for the request."
@@ -1738,11 +1743,6 @@ msgstr "No se pudo conectar con {engine}. Comprueba tu conexión a internet."
 #: crates/typewhisper/src/cloud.rs
 msgid "Recording exceeds {engine}'s upload limit. Use a shorter recording."
 msgstr "La grabación supera el límite de subida de {engine}. Usa una grabación más corta."
-
-#. Leave {detail} and {engine} as it is.
-#: crates/typewhisper/src/cloud.rs
-msgid "{engine} could not complete the request: {detail}"
-msgstr "{engine} no pudo completar la solicitud: {detail}"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/cloud.rs
