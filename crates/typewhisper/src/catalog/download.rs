@@ -270,8 +270,7 @@ pub fn unpack(
             .open(&path)
             .map_err(|error| io_failure(&name, error))?;
         let limit = entry.size();
-        let written = io::copy(&mut (&mut entry).take(limit + 1), &mut out)
-            .map_err(|error| damaged(format!("{name:?}: {error}")))?;
+        let written = copy_entry((&mut entry).take(limit + 1), &mut out, &name)?;
         if written != limit {
             return Err(damaged(format!(
                 "{name:?} has {written} bytes, its entry says {limit}"
@@ -282,6 +281,26 @@ pub fn unpack(
             .map_err(|error| Failure::new(Problem::Disk, error.to_string()))?;
     }
     check_manifest(into, expected)
+}
+
+/// Copies the entry `name` of the ZIP to its file and says how many bytes
+/// that were. An entry that cannot be read is damaged; a file that cannot be
+/// written is the file system's refusal, as when the disk is full.
+fn copy_entry(mut reader: impl Read, out: &mut impl Write, name: &str) -> Result<u64, Failure> {
+    let mut buffer = vec![0u8; CHUNK];
+    let mut written = 0u64;
+    loop {
+        let count = match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(Failure::new(Problem::Damaged, format!("{name:?}: {error}"))),
+        };
+        out.write_all(&buffer[..count])
+            .map_err(|error| io_failure(name, error))?;
+        written += count as u64;
+    }
+    Ok(written)
 }
 
 /// A file or folder of the ZIP that cannot be written: in the way of
@@ -727,5 +746,35 @@ mod tests {
         assert!(patched >= 1);
         let (problem, _) = problem("lying", &bytes);
         assert_eq!(problem, Problem::Damaged);
+    }
+
+    #[test]
+    fn tells_a_full_disk_from_a_damaged_entry() {
+        let mut out = Vec::new();
+        let written = copy_entry(b"plain".as_slice(), &mut out, "data/blob").unwrap();
+        assert_eq!(written, 5);
+        assert_eq!(out, b"plain");
+
+        struct Full;
+        impl Write for Full {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::StorageFull, "no space left"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let failure = copy_entry(b"plain".as_slice(), &mut Full, "data/blob").unwrap_err();
+        assert_eq!(failure.problem, Problem::Disk);
+        assert!(failure.detail.contains("data/blob"), "{}", failure.detail);
+
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::InvalidData, "bad checksum"))
+            }
+        }
+        let failure = copy_entry(Broken, &mut Vec::new(), "data/blob").unwrap_err();
+        assert_eq!(failure.problem, Problem::Damaged);
     }
 }
