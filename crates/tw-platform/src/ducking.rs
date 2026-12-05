@@ -490,12 +490,13 @@ pub struct Ducker {
 
 impl Ducker {
     /// Starts the thread and restores what a run that ended while ducked
-    /// left lowered, as far as those apps play now.
-    pub fn start(journal: PathBuf) -> Self {
+    /// left lowered, as far as those apps play now. Without a `journal`
+    /// nothing is lowered, as a crash would leave it lowered.
+    pub fn start(journal: Option<PathBuf>) -> Self {
         let (commands, received) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("tw-ducking".into())
-            .spawn(move || serve(&journal, &received));
+            .spawn(move || serve(journal.as_deref(), &received));
         if let Err(error) = spawned {
             eprintln!("typewhisper: ducking cannot start: {error}");
         }
@@ -548,12 +549,18 @@ const TIMING: Timing = Timing {
     watch: RECOVERY_WATCH,
 };
 
-fn serve(journal: &Path, commands: &mpsc::Receiver<Command>) {
-    let path = journal.to_owned();
-    let mut ducking = Ducking::new(
-        load_journal(journal),
-        Box::new(move |entries| save_journal(&path, entries)),
-    );
+fn serve(journal: Option<&Path>, commands: &mpsc::Receiver<Command>) {
+    let mut ducking = match journal {
+        Some(journal) => {
+            let path = journal.to_owned();
+            Ducking::new(
+                load_journal(journal),
+                Box::new(move |entries| save_journal(&path, entries)),
+            )
+        }
+        // No journal can be written, so nothing is lowered.
+        None => Ducking::new(Vec::new(), Box::new(|_: &[Entry]| false)),
+    };
     serve_with(&mut ducking, commands, &mut Server::connect, &TIMING);
 }
 
