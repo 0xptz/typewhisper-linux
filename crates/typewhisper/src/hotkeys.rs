@@ -234,6 +234,9 @@ pub enum Notice {
     Missing,
     /// Bound, but no dictation hotkey has a key.
     NoKey,
+    /// Bound in an X11 session, but another app or the window manager holds
+    /// the dictation keys, which are named.
+    Taken(String),
     /// Paused from the status menu, with the reason resuming failed, if it
     /// did.
     Paused(Option<String>),
@@ -268,6 +271,15 @@ impl Notice {
                 tr("No hotkey"),
                 tr("No key assigned. Assign one in the desktop's keyboard settings."),
                 None,
+            ),
+            Notice::Taken(keys) => (
+                tr("No hotkey"),
+                // {keys} is a key combination such as Ctrl+Alt+D.
+                tr_with(
+                    "Another app or a desktop shortcut uses {keys}. Free it in the desktop's keyboard settings, then try again.",
+                    &[("keys", keys)],
+                ),
+                Some(tr("Try Again")),
             ),
             Notice::Paused(error) => (
                 tr("Dictation hotkeys paused"),
@@ -307,6 +319,9 @@ pub struct Hotkeys {
     declined: bool,
     /// The desktop can show its settings for the session's shortcuts.
     configurable: bool,
+    /// The keys that another app held when the session bound, in an X11
+    /// session.
+    taken: Vec<String>,
 }
 
 impl Hotkeys {
@@ -395,6 +410,7 @@ impl Hotkeys {
         self.open = false;
         self.error = None;
         self.declined = false;
+        self.taken.clear();
         self.binds
     }
 
@@ -419,6 +435,13 @@ impl Hotkeys {
         self.waiting = false;
         self.paused = false;
         self.configurable = configurable;
+        self.taken.clear();
+    }
+
+    /// The X11 grabs found these keys held by another app, so their
+    /// hotkeys have none. Call after [`Hotkeys::bound`].
+    pub fn set_taken(&mut self, keys: Vec<String>) {
+        self.taken = keys;
     }
 
     /// The user closed the desktop's dialog for `list`. On GNOME the session
@@ -533,7 +556,11 @@ impl Hotkeys {
         } else if Action::ALL.iter().any(|a| !self.stored.bound.contains(a)) {
             Notice::Missing
         } else if self.dictation_key().is_empty() {
-            Notice::NoKey
+            if self.taken.is_empty() {
+                Notice::NoKey
+            } else {
+                Notice::Taken(self.taken.join(", "))
+            }
         } else {
             Notice::None
         }
@@ -543,7 +570,7 @@ impl Hotkeys {
     /// user to press one. Pausing is shown on its own.
     pub fn blocks_dictation(&self) -> bool {
         match self.notice() {
-            Notice::NotSetUp | Notice::Failed(_) | Notice::NoKey => true,
+            Notice::NotSetUp | Notice::Failed(_) | Notice::NoKey | Notice::Taken(_) => true,
             // The old session closed before the bind that waits.
             Notice::Waiting => true,
             // The list that bound again may have no key either.
@@ -1119,6 +1146,31 @@ mod tests {
         // The next attempt clears it.
         hotkeys.begin_bind(&hotkeys.resume_list());
         assert_eq!(hotkeys.notice(), Notice::Paused(None));
+    }
+
+    #[test]
+    fn a_key_another_app_holds_is_named_until_a_bind_gets_it() {
+        let mut hotkeys = Hotkeys::new(Stored::from_first_version(), false);
+        let empty: Vec<Binding> = Action::ALL
+            .iter()
+            .map(|action| binding(action.id(), ""))
+            .collect();
+        hotkeys.begin_bind(&Action::ALL);
+        hotkeys.bound(&Action::ALL, &empty, false);
+        hotkeys.set_taken(vec!["Ctrl+Alt+D".to_owned()]);
+        assert_eq!(hotkeys.notice(), Notice::Taken("Ctrl+Alt+D".to_owned()));
+        assert!(hotkeys.blocks_dictation());
+        let (_, text, button) = hotkeys.notice().texts();
+        assert!(text.contains("Ctrl+Alt+D"), "{text}");
+        assert!(button.is_some(), "the notice can bind again");
+        // Trying again once the key is free.
+        hotkeys.begin_bind(&hotkeys.setup_list());
+        assert_eq!(hotkeys.notice(), Notice::None);
+        let mut keys = empty;
+        keys[0] = binding(Action::ALL[0].id(), "Ctrl+Alt+D");
+        hotkeys.bound(&Action::ALL, &keys, false);
+        assert_eq!(hotkeys.notice(), Notice::None);
+        assert!(!hotkeys.blocks_dictation());
     }
 
     #[test]

@@ -73,7 +73,17 @@ the GlobalShortcuts portal. There the app does without them: it puts the text on
 the clipboard itself, presses the paste keys through the XTEST extension and
 grabs its keys on the X server. Hybrid gets Ctrl+Alt+D and Esc cancels a running
 dictation; the other hotkeys have no key, as the desktop has no settings for
-them. A key that another app holds stays with that app.
+them. Plasma on X11 has the GlobalShortcuts portal, so its hotkeys stay in
+System Settings.
+
+A key that another app holds stays with that app, and Home names it. XFCE and
+MATE use Ctrl+Alt+D to show the desktop. Free it, then click Try Again on Home:
+
+- XFCE: Settings › Window Manager › Keyboard, clear "Show desktop", or run
+  `xfconf-query -c xfce4-keyboard-shortcuts -p '/xfwm4/custom/<Primary><Alt>d' -r`.
+- MATE: Keyboard Shortcuts, disable "Hide all normal windows and set focus to the
+  desktop", or run
+  `gsettings set org.mate.Marco.global-keybindings show-desktop disabled`.
 
 ## Layout
 

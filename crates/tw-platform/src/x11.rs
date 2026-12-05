@@ -20,13 +20,14 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::protocol::Event;
+use x11rb::errors::ReplyError;
 use x11rb::protocol::xkb::{self, ConnectionExt as _};
 use x11rb::protocol::xproto::{
     self, Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
     GrabMode, ModMask, PropMode, SelectionNotifyEvent, Window, WindowClass,
 };
 use x11rb::protocol::xtest::ConnectionExt as _;
+use x11rb::protocol::{ErrorKind, Event};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{CURRENT_TIME, NONE};
@@ -812,13 +813,24 @@ pub struct Grabs {
     window: Window,
     grabs: Vec<(u8, ModMask)>,
     bindings: Vec<Binding>,
+    taken: Vec<String>,
     closed: AtomicBool,
+}
+
+/// How grabbing one key went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GrabResult {
+    Grabbed,
+    /// Another client, often the window manager, holds the key.
+    Taken,
+    Failed,
 }
 
 impl Grabs {
     /// Grabs the suggested keys of `shortcuts`. A shortcut without one, or
-    /// whose key another app holds, gets no key. Returns the bindings and the
-    /// presses and releases.
+    /// whose key another app holds, gets no key; [`Grabs::taken`] names the
+    /// keys other apps hold. Returns the bindings and the presses and
+    /// releases.
     pub fn bind(
         shortcuts: &[NewBinding],
     ) -> Result<(Self, Vec<Binding>, async_channel::Receiver<Signal>), String> {
@@ -852,6 +864,7 @@ impl Grabs {
         let keymap = Keymap::read(&connection)?;
         let mut grabs = Vec::new();
         let mut taken = Vec::new();
+        let mut held_elsewhere = Vec::new();
         let mut bindings = Vec::new();
         for shortcut in shortcuts {
             let parsed = shortcut
@@ -869,8 +882,9 @@ impl Grabs {
             }
             if let Some((modifiers, keycode, shown)) = parsed {
                 let mut grabbed = Vec::new();
-                let all = lock_variants().into_iter().all(|lock| {
-                    let ok = connection
+                let mut result = GrabResult::Grabbed;
+                for lock in lock_variants() {
+                    let checked = connection
                         .grab_key(
                             false,
                             root,
@@ -879,14 +893,22 @@ impl Grabs {
                             GrabMode::ASYNC,
                             GrabMode::ASYNC,
                         )
-                        .map(|cookie| cookie.check().is_ok())
-                        .unwrap_or(false);
-                    if ok {
-                        grabbed.push((keycode, modifiers | lock));
+                        .map(|cookie| cookie.check());
+                    result = match checked {
+                        Ok(Ok(())) => GrabResult::Grabbed,
+                        Ok(Err(ReplyError::X11Error(error)))
+                            if error.error_kind == ErrorKind::Access =>
+                        {
+                            GrabResult::Taken
+                        }
+                        _ => GrabResult::Failed,
+                    };
+                    if result != GrabResult::Grabbed {
+                        break;
                     }
-                    ok
-                });
-                if all {
+                    grabbed.push((keycode, modifiers | lock));
+                }
+                if result == GrabResult::Grabbed {
                     description = shown;
                     taken.extend(grabbed);
                     grabs.push(Grab {
@@ -899,10 +921,20 @@ impl Grabs {
                     for (keycode, modifiers) in grabbed {
                         let _ = connection.ungrab_key(keycode, root, modifiers);
                     }
-                    eprintln!(
-                        "typewhisper: {} is taken by another app, {} gets no key",
-                        shown, shortcut.id
-                    );
+                    if result == GrabResult::Taken {
+                        eprintln!(
+                            "typewhisper: {} is taken by another app, {} gets no key",
+                            shown, shortcut.id
+                        );
+                        if !held_elsewhere.contains(&shown) {
+                            held_elsewhere.push(shown);
+                        }
+                    } else {
+                        eprintln!(
+                            "typewhisper: the X server did not grab {}, {} gets no key",
+                            shown, shortcut.id
+                        );
+                    }
                 }
             }
             bindings.push(Binding {
@@ -937,6 +969,7 @@ impl Grabs {
             window,
             grabs: taken,
             bindings: bindings.clone(),
+            taken: held_elsewhere,
             closed: AtomicBool::new(false),
         };
         Ok((this, bindings, receiver))
@@ -945,6 +978,12 @@ impl Grabs {
     /// The keys as they were grabbed.
     pub fn bindings(&self) -> Vec<Binding> {
         self.bindings.clone()
+    }
+
+    /// The keys, as the app shows them, that another app or the window
+    /// manager held, so their shortcuts got none.
+    pub fn taken(&self) -> &[String] {
+        &self.taken
     }
 
     /// Gives the keys back and ends the listening thread.
@@ -1152,6 +1191,48 @@ mod tests {
         let event = |event| Some(Signal::Key("test".into(), event));
         assert_eq!(next(), event(crate::shortcuts::ShortcutEvent::Pressed));
         assert_eq!(next(), event(crate::shortcuts::ShortcutEvent::Released));
+        grabs.close();
+    }
+
+    #[test]
+    #[ignore = "needs an X11 display"]
+    fn names_a_key_that_another_client_holds() {
+        let (other, root) = connect().unwrap();
+        let keymap = Keymap::read(&other).unwrap();
+        let keycode = keymap.keycode(0xff13).unwrap();
+        let modifiers = ModMask::CONTROL | ModMask::SHIFT;
+        other
+            .grab_key(
+                false,
+                root,
+                modifiers,
+                keycode,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        let shortcut = NewBinding {
+            id: "test".into(),
+            description: "test".into(),
+            trigger: Some("CTRL+SHIFT+Pause"),
+        };
+        let (grabs, bindings, _signals) = Grabs::bind(&[shortcut]).unwrap();
+        assert_eq!(bindings[0].trigger_description, "");
+        assert_eq!(grabs.taken(), ["Ctrl+Shift+Pause"]);
+        grabs.close();
+        // Once the other client lets go, a new session gets the key.
+        other.ungrab_key(keycode, root, modifiers).unwrap();
+        other.get_input_focus().unwrap().reply().unwrap();
+        let shortcut = NewBinding {
+            id: "test".into(),
+            description: "test".into(),
+            trigger: Some("CTRL+SHIFT+Pause"),
+        };
+        let (grabs, bindings, _signals) = Grabs::bind(&[shortcut]).unwrap();
+        assert_eq!(bindings[0].trigger_description, "Ctrl+Shift+Pause");
+        assert!(grabs.taken().is_empty());
         grabs.close();
     }
 

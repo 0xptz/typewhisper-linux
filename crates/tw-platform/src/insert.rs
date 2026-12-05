@@ -302,7 +302,15 @@ impl TextInserter {
     /// The clipboard's text, as a snippet's clipboard placeholder needs it.
     /// Through the portal only once the user has approved it, so that
     /// reading asks nothing. `None` when there is no text to read.
+    ///
+    /// Also `None` in an X11 session, where [`TextInserter::is_approved`] is
+    /// true without a restore token: a portal session there would ask for
+    /// approval or fail, and any client can read the clipboard, the app's
+    /// GTK side included.
     pub async fn read_text(&self) -> Option<String> {
+        if crate::x11::is_session() {
+            return None;
+        }
         if crate::data_control::available().await {
             return crate::data_control::text(TEXT_LIMIT, READ_TIMEOUT * 4).await;
         }

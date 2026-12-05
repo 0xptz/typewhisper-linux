@@ -2060,6 +2060,15 @@ msgstr "追加する前にデスクトップのダイアログが閉じられま
 msgid "No key assigned. Assign one in the desktop's keyboard settings."
 msgstr "キーが割り当てられていません。デスクトップのキーボード設定で割り当ててください。"
 
+#. Leave {keys} as it is.
+#: crates/typewhisper/src/hotkeys.rs
+msgid "Another app or a desktop shortcut uses {keys}. Free it in the desktop's keyboard settings, then try again."
+msgstr "別のアプリまたはデスクトップのショートカットが {keys} を使っています。デスクトップのキーボード設定で解除してから、もう一度お試しください。"
+
+#: crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/pages/engine.rs crates/typewhisper/src/pages/mod.rs
+msgid "Try Again"
+msgstr "再試行"
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/hotkeys.rs
 msgid "Resuming failed: {error}"
@@ -3750,10 +3759,6 @@ msgstr "ダウンロード"
 #: crates/typewhisper/src/pages/engine.rs
 msgid "Loading"
 msgstr "読み込み中"
-
-#: crates/typewhisper/src/pages/engine.rs crates/typewhisper/src/pages/mod.rs
-msgid "Try Again"
-msgstr "再試行"
 
 #: crates/typewhisper/src/pages/file_transcription.rs
 msgid "Set up an engine on Dictation to transcribe files."
