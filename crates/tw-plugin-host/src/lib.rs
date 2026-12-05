@@ -738,7 +738,10 @@ impl PluginProcess {
                 }
                 Some(Frame::Json(message)) => {
                     if message.get("id").and_then(Value::as_u64) == Some(id) {
-                        if let Some(error) = message.get("error") {
+                        // Some JSON-RPC libraries write the error they do not have
+                        // as null.
+                        let error = message.get("error").filter(|error| !error.is_null());
+                        if let Some(error) = error {
                             return Err(PluginError::Plugin {
                                 code: error["code"].as_i64().unwrap_or(0),
                                 message: error["message"]
@@ -1437,6 +1440,29 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+        drop(process);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn takes_a_null_error_as_success() {
+        let root = temp_root("null-error");
+        let answer = |id: u64, result: Value| {
+            frame(json!({"jsonrpc": "2.0", "id": id, "result": result, "error": null}))
+        };
+        let plugin = fake_plugin(
+            &root,
+            "cat initialize.frame answer.frame\nexec cat > /dev/null",
+            &[
+                ("initialize.frame", answer(1, json!({"models": []}))),
+                ("answer.frame", answer(2, json!({"text": "done"}))),
+            ],
+        );
+        let (mut process, info) = start_fake(&plugin, &root, FAST).unwrap();
+        assert_eq!(info, json!({"models": []}));
+
+        let answered = process.call("llm.process", json!({}), &mut |_, _| {});
+        assert_eq!(answered.unwrap(), json!({"text": "done"}));
         drop(process);
         let _ = std::fs::remove_dir_all(root);
     }
