@@ -413,14 +413,44 @@ fn report_progress(out: &mut impl Write, model: &Model, received: u64) {
     );
 }
 
+/// The hidden file a download of `model` is written to until it has passed its
+/// checksum.
+fn partial_name(model: &Model) -> String {
+    format!(".{}.part", model.file())
+}
+
+/// Removes the partial files of earlier downloads from the models folder. A
+/// plugin the host stopped during a download could not remove its own.
+fn remove_leftovers(folder: &Path) {
+    for model in MODELS {
+        let _ = fs::remove_file(folder.join(partial_name(model)));
+    }
+}
+
 fn download_model(model: &Model, target: &Path, out: &mut impl Write) -> Result<(), String> {
     let folder = target.parent().expect("models folder");
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    let partial = folder.join(format!(".{}.part", model.file()));
+    remove_leftovers(folder);
+    let partial = folder.join(partial_name(model));
 
+    let result = fetch_model(model, &partial, target, out);
+    if result.is_err() {
+        let _ = fs::remove_file(&partial);
+    }
+    result
+}
+
+/// Downloads `model` into `partial` and moves it to `target` once its size and
+/// checksum match. On an error `partial` may stay behind for the caller to remove.
+fn fetch_model(
+    model: &Model,
+    partial: &Path,
+    target: &Path,
+    out: &mut impl Write,
+) -> Result<(), String> {
     let response = ureq::get(&model.url()).call().map_err(|e| e.to_string())?;
     let mut body = response.into_body().into_reader();
-    let mut file = File::create(&partial).map_err(|e| e.to_string())?;
+    let mut file = File::create(partial).map_err(|e| e.to_string())?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 1 << 16];
     let (mut received, mut reported) = (0u64, 0u64);
@@ -448,11 +478,10 @@ fn download_model(model: &Model, target: &Path, out: &mut impl Write) -> Result<
         .map(|b| format!("{b:02x}"))
         .collect();
     if received != model.size_bytes || digest != model.sha256 {
-        let _ = fs::remove_file(&partial);
         return Err("the downloaded file does not match the expected checksum".into());
     }
     report_progress(out, model, received);
-    fs::rename(&partial, target).map_err(|e| e.to_string())
+    fs::rename(partial, target).map_err(|e| e.to_string())
 }
 
 /// Passes whisper.cpp's warnings and errors to standard error. Its information
@@ -599,6 +628,34 @@ mod tests {
         let turbo = models.iter().find(|m| m["id"] == "large-v3-turbo").unwrap();
         let turbo = plugin_languages.for_model(turbo);
         assert!(!turbo.supports_translation && turbo.supported_languages.is_some());
+    }
+
+    #[test]
+    fn removes_only_the_partial_files_of_its_models() {
+        let folder =
+            std::env::temp_dir().join(format!("tw-whisper-leftovers-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        let base = models::find("base").unwrap();
+        let turbo = models::find("large-v3-turbo").unwrap();
+        assert_eq!(partial_name(base), ".ggml-base.bin.part");
+        let kept = ["ggml-base.bin", ".ggml-unknown.bin.part", "notes.part"];
+        for name in kept {
+            fs::write(folder.join(name), b"x").unwrap();
+        }
+        fs::write(folder.join(partial_name(base)), b"x").unwrap();
+        fs::write(folder.join(partial_name(turbo)), b"x").unwrap();
+
+        remove_leftovers(&folder);
+
+        assert!(!folder.join(partial_name(base)).exists());
+        assert!(!folder.join(partial_name(turbo)).exists());
+        for name in kept {
+            assert!(folder.join(name).exists(), "{name}");
+        }
+        // A folder that does not exist is no error.
+        remove_leftovers(&folder.join("missing"));
+        let _ = fs::remove_dir_all(&folder);
     }
 
     #[test]
