@@ -29,6 +29,9 @@ use crate::login1::{self, Event};
 /// nothing before it counts as failed, as on macOS.
 const WATCHDOG_INTERVAL: Duration = Duration::from_secs(2);
 const STALL_LIMIT: Duration = Duration::from_secs(1);
+/// How long a stream may take to deliver its first chunk: a Bluetooth
+/// headset that changes to its headset profile needs seconds to connect.
+const START_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub(super) struct Preroll {
@@ -306,7 +309,7 @@ fn check(app: &Rc<App>) {
     // A recording that has the stream ends with its failure: the level
     // timer of the dictation sees it and stops the dictation.
     let failure = armed.microphone.failure().or_else(|| {
-        (!recording && armed.microphone.stalled(STALL_LIMIT))
+        (!recording && armed.microphone.stalled(STALL_LIMIT, START_LIMIT))
             .then(|| "no audio for a second".to_owned())
     });
     let Some(failure) = failure else {
