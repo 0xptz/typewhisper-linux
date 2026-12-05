@@ -638,7 +638,8 @@ pub struct Segment {
 }
 
 /// Reads a `json` or `verbose_json` answer. Some servers send the numbers as
-/// strings, such as `"2.49"`; those count too.
+/// strings, such as `"2.49"`; those count too. An answer without a `text`
+/// string is an error, as on Windows; an empty one means no speech.
 pub fn parse_response(body: &str) -> Result<Transcript, Error> {
     let json: Value = serde_json::from_str(body).map_err(|_| {
         Error::new(
@@ -646,6 +647,12 @@ pub fn parse_response(body: &str) -> Result<Transcript, Error> {
             "The service answered with something other than JSON.",
         )
     })?;
+    let Some(transcript) = json["text"].as_str() else {
+        return Err(Error::new(
+            ErrorKind::Server,
+            "The service answered without a transcription text.",
+        ));
+    };
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let segments = json["segments"]
         .as_array()
@@ -659,7 +666,7 @@ pub fn parse_response(body: &str) -> Result<Transcript, Error> {
         })
         .collect();
     Ok(Transcript {
-        text: text(&json["text"]).trim().to_owned(),
+        text: transcript.trim().to_owned(),
         language: detected_language(&json),
         duration: number(&json["duration"]),
         segments,
@@ -1108,6 +1115,28 @@ mod tests {
         assert_eq!((plain.text.as_str(), plain.segments.len()), ("Hi", 0));
         assert_eq!(plain.no_speech_probability(), None);
         assert_eq!(parse_response("Hi").unwrap_err().kind, ErrorKind::Server);
+    }
+
+    #[test]
+    fn refuses_an_answer_without_a_text() {
+        for body in [
+            "{}",
+            "[]",
+            r#"{"text":null}"#,
+            r#"{"text":3}"#,
+            r#"{"error":{"message":"The model is overloaded"}}"#,
+        ] {
+            let error = parse_response(body).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Server, "{body}");
+            assert_eq!(
+                error.message,
+                "The service answered without a transcription text."
+            );
+        }
+        // An empty text is silence, not a failure.
+        for body in [r#"{"text":""}"#, r#"{"text":"  ","segments":[]}"#] {
+            assert_eq!(parse_response(body).unwrap().text, "", "{body}");
+        }
     }
 
     fn with_ending(text: &str, last: &str, no_speech: f64) -> Transcript {
