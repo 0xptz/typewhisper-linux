@@ -1151,7 +1151,7 @@ msgstr "Workflow löschen"
 
 #: crates/typewhisper/src/app/workflow_editor.rs crates/typewhisper/src/history_window.rs crates/typewhisper/src/pages/dictionary.rs crates/typewhisper/src/pages/snippets.rs crates/typewhisper/src/server_profiles.rs
 msgid "Save"
-msgstr "Sichern"
+msgstr "Speichern"
 
 #: crates/typewhisper/src/app/workflow_editor.rs
 msgid "The default language model on Workflows."
@@ -1373,7 +1373,7 @@ msgstr "Workflow-Nachbearbeitung fehlgeschlagen. Der Text wurde ohne KI-Verarbei
 
 #: crates/typewhisper/src/app.rs
 msgid "Runs offline with no API key."
-msgstr "Läuft offline ohne API-Key."
+msgstr "Läuft offline ohne API-Schlüssel."
 
 #: crates/typewhisper/src/app.rs
 msgid "Runs in the cloud with your API key."
@@ -1427,7 +1427,7 @@ msgstr "Keine Verbindung zur Arbeitsumgebung"
 
 #: crates/typewhisper/src/app.rs crates/typewhisper/src/hotkeys.rs crates/typewhisper/src/status_menu.rs
 msgid "Dictation hotkeys paused"
-msgstr "Diktat-Hotkeys pausiert"
+msgstr "Diktat-Tastenkürzel pausiert"
 
 #: crates/typewhisper/src/app.rs
 msgid "Resume them in the status menu or on the Hotkeys page."
@@ -1476,7 +1476,7 @@ msgstr "Bevor du diktieren kannst, muss auf der Seite „{engine}“ noch ein Se
 
 #: crates/typewhisper/src/app.rs
 msgid "API key required"
-msgstr "API-Key erforderlich"
+msgstr "API-Schlüssel erforderlich"
 
 #. Leave {engine} as it is.
 #: crates/typewhisper/src/app.rs
@@ -1529,7 +1529,7 @@ msgstr "Entfernt das Plugin von diesem Computer."
 
 #: crates/typewhisper/src/app.rs
 msgid "Also remove downloaded models, settings and API key"
-msgstr "Auch geladene Modelle, Einstellungen und API-Schlüssel entfernen"
+msgstr "Auch heruntergeladene Modelle, Einstellungen und API-Schlüssel entfernen"
 
 #. Leave {plugin} as it is.
 #: crates/typewhisper/src/app.rs
@@ -1556,7 +1556,7 @@ msgstr "Keine Verbindung zum Desktop: {error}"
 #. Leave {add_on} as it is.
 #: crates/typewhisper/src/app.rs
 msgid "No speech engine is installed. Install an engine add-on, such as {add_on}, which runs offline with no API key."
-msgstr "Es ist keine Engine für die Spracherkennung installiert. Installiere eine Engine-Erweiterung, etwa {add_on}, die offline und ohne API-Key läuft."
+msgstr "Es ist keine Engine für die Spracherkennung installiert. Installiere eine Engine-Erweiterung, etwa {add_on}, die offline und ohne API-Schlüssel läuft."
 
 #: crates/typewhisper/src/app.rs
 msgid "No speech engine is installed."
@@ -2905,7 +2905,7 @@ msgstr "Fehler, die TypeWhisper aufgezeichnet hat, etwa fehlgeschlagene Diktate.
 
 #: crates/typewhisper/src/pages/advanced.rs crates/typewhisper/src/pages/dictionary.rs crates/typewhisper/src/pages/snippets.rs
 msgid "Export…"
-msgstr "Exportieren…"
+msgstr "Exportieren …"
 
 #: crates/typewhisper/src/pages/advanced.rs
 msgid "Creates a JSON support report with app, system, desktop, permission, plugin, settings and audio device diagnostics. It contains no API keys, dictated text or audio. Microphone names may contain personal names."
@@ -3417,7 +3417,7 @@ msgstr "Korrektur hinzufügen"
 
 #: crates/typewhisper/src/pages/dictionary.rs crates/typewhisper/src/pages/snippets.rs
 msgid "Import…"
-msgstr "Importieren…"
+msgstr "Importieren …"
 
 #: crates/typewhisper/src/pages/dictionary.rs crates/typewhisper/src/pages/snippets.rs crates/typewhisper/src/pages/workflows.rs
 msgid "More"
@@ -3425,7 +3425,7 @@ msgstr "Mehr"
 
 #: crates/typewhisper/src/pages/dictionary.rs
 msgid "Search…"
-msgstr "Suchen…"
+msgstr "Suchen …"
 
 #: crates/typewhisper/src/pages/dictionary.rs
 msgid "Terms help only on engines that support transcription-time biasing. Corrections always run after transcription and apply across engines."
@@ -3720,7 +3720,7 @@ msgstr "Plugins konnten nicht geladen werden."
 
 #: crates/typewhisper/src/pages/discover.rs
 msgid "Set Up…"
-msgstr "Einrichten…"
+msgstr "Einrichten …"
 
 #: crates/typewhisper/src/pages/discover.rs
 msgid "Every plugin of the catalog is installed."
@@ -4062,7 +4062,7 @@ msgstr "Wird installiert …"
 
 #: crates/typewhisper/src/pages/job.rs
 msgid "Waiting for authentication…"
-msgstr "Warte auf Authentifizierung…"
+msgstr "Warte auf Authentifizierung …"
 
 #. Leave {percent} as it is.
 #: crates/typewhisper/src/pages/job.rs
@@ -4184,7 +4184,7 @@ msgstr "Keine weiteren Mikrofone"
 
 #: crates/typewhisper/src/pages/microphone.rs crates/typewhisper/src/pages/spoken_language.rs crates/typewhisper/src/pages/workflows.rs
 msgid "Move Up"
-msgstr "Nach oben bewegen"
+msgstr "Nach oben verschieben"
 
 #. Leave {microphone} as it is.
 #: crates/typewhisper/src/pages/microphone.rs
@@ -4193,7 +4193,7 @@ msgstr "{microphone} nach oben verschieben"
 
 #: crates/typewhisper/src/pages/microphone.rs crates/typewhisper/src/pages/spoken_language.rs crates/typewhisper/src/pages/workflows.rs
 msgid "Move Down"
-msgstr "Nach unten bewegen"
+msgstr "Nach unten verschieben"
 
 #. Leave {microphone} as it is.
 #: crates/typewhisper/src/pages/microphone.rs
@@ -4698,7 +4698,7 @@ msgstr "Noch keine Sprachen ausgewählt."
 
 #: crates/typewhisper/src/pages/spoken_language.rs
 msgid "Add Language…"
-msgstr "Sprache hinzufügen…"
+msgstr "Sprache hinzufügen …"
 
 #: crates/typewhisper/src/pages/spoken_language.rs
 msgid "Translate to English"
@@ -4737,7 +4737,7 @@ msgstr "{language} entfernen"
 
 #: crates/typewhisper/src/pages/spoken_language.rs
 msgid "Search Languages…"
-msgstr "Sprachen durchsuchen…"
+msgstr "Sprachen durchsuchen …"
 
 #: crates/typewhisper/src/pages/spoken_language.rs
 msgid "No languages found"
@@ -5359,11 +5359,11 @@ msgstr "Diktat-Einstellungen …"
 
 #: crates/typewhisper/src/status_menu.rs
 msgid "Resume Dictation Hotkeys"
-msgstr "Diktat-Hotkeys fortsetzen"
+msgstr "Diktat-Tastenkürzel fortsetzen"
 
 #: crates/typewhisper/src/status_menu.rs
 msgid "Pause Dictation Hotkeys"
-msgstr "Diktat-Hotkeys pausieren"
+msgstr "Diktat-Tastenkürzel pausieren"
 
 #: crates/typewhisper/src/status_menu.rs
 msgid "Transcribe File…"
@@ -5397,7 +5397,7 @@ msgstr "{language} (vom Modell nicht unterstützt)"
 
 #: crates/typewhisper/src/status_menu.rs
 msgid "More Languages…"
-msgstr "Weitere Sprachen…"
+msgstr "Weitere Sprachen …"
 
 #: crates/typewhisper/src/terminals.rs
 msgid "TypeWhisper pastes dictations into terminal apps with Ctrl+Shift+V, because terminals pass Ctrl+V on to the program running in them. GNOME Terminal, Ptyxis, Console, Konsole, Alacritty, kitty, WezTerm, foot, Ghostty and other well-known terminals are always included. Add another terminal if dictating into it pastes nothing."
@@ -5405,7 +5405,7 @@ msgstr "TypeWhisper fügt Diktate in Terminal-Apps mit Strg+Umschalt+V ein, weil
 
 #: crates/typewhisper/src/terminals.rs
 msgid "Select Apps…"
-msgstr "Apps auswählen…"
+msgstr "Apps auswählen …"
 
 #. Leave {app} as it is.
 #: crates/typewhisper/src/terminals.rs
@@ -5414,7 +5414,7 @@ msgstr "{app} entfernen"
 
 #: crates/typewhisper/src/terminals.rs
 msgid "Search Apps…"
-msgstr "Apps durchsuchen…"
+msgstr "Apps durchsuchen …"
 
 #: crates/typewhisper/src/terminals.rs
 msgid "No apps found"
