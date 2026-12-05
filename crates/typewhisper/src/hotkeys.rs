@@ -359,18 +359,14 @@ impl Hotkeys {
         self.open && self.configurable && !self.binding
     }
 
-    /// Pausing and resuming need a session to close or a list to bind again.
+    /// Pausing needs a session to close; resuming always has a list to bind.
     /// Pausing waits while a recording runs: closing the session would lose
     /// the release of a held push-to-talk key, and the recording would go on.
     pub fn can_pause(&self, recording: bool) -> bool {
         if self.binding {
             return false;
         }
-        if self.paused {
-            !self.stored.bound.is_empty()
-        } else {
-            self.open && !recording
-        }
+        self.paused || (self.open && !recording)
     }
 
     /// What to bind at startup, if anything. A list that misses actions of
@@ -395,9 +391,14 @@ impl Hotkeys {
     }
 
     /// The list that resuming binds: the one that was paused, without a
-    /// dialog.
+    /// dialog. A pause whose list is lost sets up again, as binding no
+    /// action would make the desktop forget every key.
     pub fn resume_list(&self) -> Vec<Action> {
-        self.stored.bound.clone()
+        if self.stored.bound.is_empty() {
+            self.setup_list()
+        } else {
+            self.stored.bound.clone()
+        }
     }
 
     /// A bind of `list` starts; the old session, if any, is closed first.
@@ -1066,6 +1067,25 @@ mod tests {
         hotkeys.bound(&hotkeys.resume_list(), &all_bound(), true);
         assert!(!hotkeys.is_paused());
         assert_eq!(hotkeys.notice(), Notice::None);
+    }
+
+    #[test]
+    fn a_pause_without_its_list_sets_up_again() {
+        // The pause is kept in the settings, the list in the state folder,
+        // so one can be there without the other.
+        let mut hotkeys = Hotkeys::new(Stored::default(), true);
+        assert_eq!(hotkeys.startup_list(), None);
+        assert_eq!(hotkeys.notice(), Notice::Paused(None));
+        assert!(hotkeys.can_pause(false), "resuming is possible");
+        assert_eq!(hotkeys.resume_list(), hotkeys.setup_list());
+
+        // The desktop asks about every action, as at the first start.
+        hotkeys.begin_bind(&hotkeys.resume_list());
+        assert!(!hotkeys.can_pause(false));
+        hotkeys.bound(&hotkeys.resume_list(), &all_bound(), true);
+        assert!(!hotkeys.is_paused());
+        assert_eq!(hotkeys.notice(), Notice::None);
+        assert_eq!(hotkeys.resume_list(), Action::ALL.to_vec());
     }
 
     #[test]
