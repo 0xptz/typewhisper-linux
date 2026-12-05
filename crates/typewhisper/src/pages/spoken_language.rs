@@ -291,7 +291,10 @@ impl SpokenLanguageGroup {
         let hint = state
             .support
             .as_ref()
-            .and_then(|support| languages::hint(&state.selection, support, &state.engine));
+            .and_then(|support| languages::hint(&state.selection, support, &state.engine))
+            // The group reads its description as markup, the engine's name and
+            // a language code from the plugin are plain text.
+            .map(|hint| glib::markup_escape_text(&hint));
         self.group.set_description(hint.as_deref());
 
         let translates = state
