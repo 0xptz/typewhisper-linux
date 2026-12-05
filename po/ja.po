@@ -259,6 +259,10 @@ msgstr "コマンドをコピーしました。"
 msgid "Restart TypeWhisper once the dictation is done."
 msgstr "ディクテーションが終わってから TypeWhisper を再起動してください。"
 
+#: crates/typewhisper/src/app/discover.rs
+msgid "A plugin is being installed or removed. Restart once that is done."
+msgstr "プラグインをインストール中または削除中です。完了してから再起動してください。"
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app/discover.rs crates/typewhisper/src/app/general.rs
 msgid "TypeWhisper could not restart: {error}"

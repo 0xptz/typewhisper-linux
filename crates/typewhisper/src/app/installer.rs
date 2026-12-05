@@ -199,6 +199,13 @@ impl Installer {
         self.running.remove(id)
     }
 
+    /// Nothing runs for any plugin and nothing waits for the next search, so
+    /// quitting the app now drops no download and leaves no removal half
+    /// done.
+    fn idle(&self) -> bool {
+        self.running.is_empty() && self.pending.is_empty()
+    }
+
     /// Stops the plugin's download, if one runs. Its worker may still be
     /// reading, but it writes only its own files, and its result counts no
     /// more.
@@ -345,6 +352,12 @@ pub(super) fn jobs(app: &App) -> HashMap<String, JobState> {
 /// An operation runs for the plugin, so its page offers no other.
 pub(super) fn busy(app: &App, id: &str) -> bool {
     app.installer.borrow().running.contains_key(id)
+}
+
+/// No plugin is being downloaded, installed or removed, so the app may quit
+/// for a restart.
+pub(super) fn idle(app: &App) -> bool {
+    app.installer.borrow().idle()
 }
 
 /// Downloads the plugin of `entry` and installs it, or replaces the
@@ -1464,6 +1477,43 @@ mod tests {
             .unwrap();
         assert!(!installer.cancel(id));
         assert_eq!(installer.running(id), Some(Running::Remove));
+    }
+
+    #[test]
+    fn is_idle_only_while_nothing_runs_or_waits() {
+        let id = "com.typewhisper.groq";
+        let mut installer = Installer::default();
+        assert!(installer.idle());
+        // A failed download is over.
+        installer.failed.insert(id.into(), Problem::Disk);
+        assert!(installer.idle());
+        installer
+            .begin(id, Ask::Download, false, download(1))
+            .unwrap();
+        assert!(!installer.idle());
+        // The unpacked plugin waits for the next search.
+        installer
+            .running
+            .insert(id.into(), Operation::Install { generation: 1 });
+        assert!(!installer.idle());
+        installer.end(id);
+        assert!(installer.idle());
+        // A removal runs on until the keyring is cleaned, after the search
+        // took what was pending.
+        installer
+            .begin(id, Ask::Remove, true, Operation::Remove)
+            .unwrap();
+        installer.pending.push(Change::Remove {
+            id: id.into(),
+            name: "Groq".into(),
+            dir: PathBuf::from("plugins").join(id),
+            data: None,
+        });
+        assert!(!installer.idle());
+        installer.pending.clear();
+        assert!(!installer.idle());
+        installer.end(id);
+        assert!(installer.idle());
     }
 
     fn installed(id: &str, dir: PathBuf) -> InstalledPlugin {

@@ -262,6 +262,10 @@ msgstr "Befehl kopiert."
 msgid "Restart TypeWhisper once the dictation is done."
 msgstr "Starte TypeWhisper neu, sobald das Diktat fertig ist."
 
+#: crates/typewhisper/src/app/discover.rs
+msgid "A plugin is being installed or removed. Restart once that is done."
+msgstr "Ein Plugin wird gerade installiert oder entfernt. Starte neu, sobald das fertig ist."
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app/discover.rs crates/typewhisper/src/app/general.rs
 msgid "TypeWhisper could not restart: {error}"

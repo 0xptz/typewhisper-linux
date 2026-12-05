@@ -262,6 +262,10 @@ msgstr ""
 msgid "Restart TypeWhisper once the dictation is done."
 msgstr ""
 
+#: crates/typewhisper/src/app/discover.rs
+msgid "A plugin is being installed or removed. Restart once that is done."
+msgstr ""
+
 #. Leave {error} as it is.
 #: crates/typewhisper/src/app/discover.rs crates/typewhisper/src/app/general.rs
 msgid "TypeWhisper could not restart: {error}"
