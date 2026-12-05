@@ -331,6 +331,7 @@ fn unauthorized(body: &str) -> Error {
         kind,
         message: message.to_owned(),
         status: Some(401),
+        detail: None,
     }
 }
 

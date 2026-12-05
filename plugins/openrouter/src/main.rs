@@ -344,6 +344,7 @@ mod tests {
                 kind: ErrorKind::Server,
                 message: "API error 502: Provider returned error".into(),
                 status: Some(502),
+                detail: Some("Provider returned error".into()),
             }
         );
         let limited = json!({"error": {"code": 429, "message": "Slow down"}});
