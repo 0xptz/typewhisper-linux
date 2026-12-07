@@ -1,9 +1,12 @@
-//! The text of a dictation while the user still speaks, for a model that
-//! streams, as on macOS and Windows: the recording's samples go to the plugin
-//! as they come, its text so far shows beside the indicator, and its final
-//! text is the dictation's result. A stream that fails, or that missed some
-//! of the samples, leaves the result to a transcription of the whole
-//! recording, as before.
+//! The text of a dictation while the user still speaks, as on macOS and
+//! Windows. For a model that streams, the recording's samples go to the
+//! plugin as they come, its text so far shows beside the indicator or in a
+//! window of its own, and its final text is the dictation's result. A stream
+//! that fails, that missed some of the samples, or that stopped returning
+//! text leaves the result to a transcription of the whole recording, as
+//! before. For a local model that does not stream, a local engine previews
+//! the text, see [`preview`], and the dictation's engine transcribes the
+//! whole recording at its end.
 //!
 //! A worker thread talks to the plugin, holding its lock only for one short
 //! call at a time. It keeps the samples until the model is ready, so that a
@@ -27,17 +30,22 @@ use tw_platform::settings;
 use tw_plugin_host::{PluginError, PluginProcess, StreamEvent, StreamTicket};
 use tw_plugin_protocol::TranscriptionOptions;
 
-use super::{App, Plugin, dictation_options};
+use super::{App, Plugin, State, dictation_options};
 use crate::engine_setup::ForDictation;
+
+mod preview;
+mod stabilize;
+
+pub(super) use preview::{
+    MATCH_DICTATION, can_preview as previews, has_model, is_local, refusal as preview_refusal,
+};
+use stabilize::{Activity, Tracker};
 
 /// How often the worker looks for the plugin's text between samples, and
 /// the dictation for a stop while it waits for the stream's text.
 const POLL: Duration = Duration::from_millis(50);
 /// Samples go to the plugin in frames of 100 ms.
 const FRAME: usize = 1600;
-/// How much text the indicator shows: about four lines of its card. A wide
-/// character, as in Chinese or Japanese, counts twice.
-const SHOWN_WIDTH: usize = 200;
 
 /// The stream of the dictation that records.
 pub(super) struct Live {
@@ -50,6 +58,8 @@ pub(super) struct Live {
     events: Option<async_channel::Receiver<StreamEvent>>,
     flags: Arc<Flags>,
     finished: bool,
+    /// A preview, rather than a stream, and its engine.
+    preview: Option<preview::Engine>,
 }
 
 /// What the app and the worker both know of a stream.
@@ -63,6 +73,12 @@ struct Flags {
     /// what is left to send then goes out at once, and the preview no
     /// longer stops it.
     finishing: AtomicBool,
+    /// Set once the recording has stopped: no preview begins any more, so
+    /// the dictation's engine is free for the whole recording.
+    recorded: AtomicBool,
+    /// Set while the text shows nowhere, as after a switch to a place that
+    /// does not show it: the preview waits until it shows again.
+    hidden: AtomicBool,
 }
 
 /// What the app keeps of the stream of dictation `run` until the dictation
@@ -75,6 +91,9 @@ pub(super) struct Control {
     asked: TranscriptionOptions,
     options: TranscriptionOptions,
     flags: Arc<Flags>,
+    /// The preview's engine of its own, which the managed settings may also
+    /// refuse while the dictation runs.
+    own: Option<Box<tw_plugin_host::InstalledPlugin>>,
 }
 
 impl Control {
@@ -90,6 +109,9 @@ impl Control {
 enum Command {
     Audio(Vec<f32>),
     Plugin(Plugin),
+    /// What a preview asks of the model of an engine of its own, which
+    /// comes before that engine's plugin.
+    Options(TranscriptionOptions),
     Finish {
         samples: usize,
         plugin: Plugin,
@@ -100,28 +122,72 @@ enum Command {
 
 impl Live {
     /// A stream for the dictation that begins, when the user wants the text
-    /// while speaking and the model takes audio that way.
-    pub(super) fn start(app: &App) -> Option<Self> {
-        let wanted = app
-            .settings
-            .borrow()
-            .bool(settings::INDICATOR_TRANSCRIPT_PREVIEW_ENABLED, true);
-        if !wanted || !app.current_model().is_some_and(|model| model.streams) {
+    /// while speaking and the model takes audio that way, or else a preview,
+    /// when the text shows somewhere and a local engine previews it. The
+    /// app's `state` is borrowed while the dictation begins.
+    pub(super) fn start(app: &App, state: &State) -> Option<Self> {
+        // A window on X11 that the user closed for the last dictation
+        // shows this one's text again.
+        super::appearance::dictation_begins(app);
+        let (wanted, chosen) = {
+            let settings = app.settings.borrow();
+            (
+                settings.bool(settings::INDICATOR_TRANSCRIPT_PREVIEW_ENABLED, true),
+                settings
+                    .string(settings::LIVE_PREVIEW_ENGINE_ID)
+                    .unwrap_or_default(),
+            )
+        };
+        if !wanted {
             return None;
         }
+        let streams = app.current_model()?.streams;
+        let preview = if streams {
+            None
+        } else {
+            // A preview that shows nowhere would only cost time.
+            if !super::appearance::shows_live_text(app, state) {
+                return None;
+            }
+            let engine = app.engine();
+            Some(preview::engine(
+                app,
+                &state.plugins,
+                &chosen,
+                engine.as_ref(),
+            )?)
+        };
         let asked = app.transcription_options().options;
         let options = dictation_options(app, asked.clone()).ok()?;
         let (commands, received) = mpsc::channel();
         let (events, shown) = async_channel::unbounded();
         let flags = Arc::new(Flags::default());
-        let begin = options.clone();
-        let stream = Stream {
-            flags: Arc::clone(&flags),
-            ..Stream::default()
+        let spawned = match &preview {
+            None => {
+                let begin = options.clone();
+                let stream = Stream {
+                    flags: Arc::clone(&flags),
+                    ..Stream::default()
+                };
+                std::thread::Builder::new()
+                    .name("live-transcription".into())
+                    .spawn(move || run(stream, &received, &begin, &events))
+            }
+            Some(engine) => {
+                let own = matches!(engine, preview::Engine::Own(_));
+                // An engine of its own gets the options of the model it
+                // loads, with its plugin.
+                let begin = if own {
+                    TranscriptionOptions::default()
+                } else {
+                    options.clone()
+                };
+                let worker = Arc::clone(&flags);
+                std::thread::Builder::new()
+                    .name("live-preview".into())
+                    .spawn(move || preview::run(&worker, own, &received, &begin, &events))
+            }
         };
-        let spawned = std::thread::Builder::new()
-            .name("live-transcription".into())
-            .spawn(move || run(stream, &received, &begin, &events));
         if let Err(error) = spawned {
             eprintln!("typewhisper: starting the live transcription: {error}");
             return None;
@@ -133,18 +199,24 @@ impl Live {
             events: Some(shown),
             flags,
             finished: false,
+            preview,
         })
     }
 
     /// What the app keeps to stop the stream of dictation `run`, see
     /// [`Control`].
     pub(super) fn control(&self, run: u64) -> Control {
+        let own = match &self.preview {
+            Some(preview::Engine::Own(engine)) => Some(engine.clone()),
+            _ => None,
+        };
         Control {
             run,
             commands: self.commands.clone(),
             asked: self.asked.clone(),
             options: self.options.clone(),
             flags: Arc::clone(&self.flags),
+            own,
         }
     }
 
@@ -164,40 +236,51 @@ impl Live {
         let flags = Arc::clone(&self.flags);
         let (asked, options) = (self.asked.clone(), self.options.clone());
         let weak = Rc::downgrade(app);
-        glib::spawn_future_local(async move {
-            loop {
-                let Some(app) = weak.upgrade() else {
-                    return;
-                };
-                if !app.state.borrow().runs.is_current(run) {
-                    return;
-                }
-                let changed = app.setup_changed();
-                let now = app.setup.borrow().dictation_plugin();
-                match now {
-                    ForDictation::Ready { plugin, .. } => {
-                        if allowed(&app, &asked, &options) {
-                            let _ = commands.send(Command::Plugin(plugin));
-                        } else {
-                            eprintln!(
-                                "typewhisper: the managed settings stopped the live transcription"
-                            );
-                            stop(&flags, &commands);
-                        }
+        if let Some(preview::Engine::Own(engine)) = &self.preview {
+            glib::spawn_future_local(start_own(
+                weak.clone(),
+                (**engine).clone(),
+                run,
+                commands,
+                flags,
+            ));
+        } else {
+            glib::spawn_future_local(async move {
+                loop {
+                    let Some(app) = weak.upgrade() else {
+                        return;
+                    };
+                    if !app.state.borrow().runs.is_current(run) {
                         return;
                     }
-                    ForDictation::Loading => {}
-                    // The dictation's own transcription reports why.
-                    ForDictation::Failed(_) | ForDictation::None => return,
+                    let changed = app.setup_changed();
+                    let now = app.setup.borrow().dictation_plugin();
+                    match now {
+                        ForDictation::Ready { plugin, .. } => {
+                            if allowed(&app, &asked, &options) {
+                                let _ = commands.send(Command::Plugin(plugin));
+                            } else {
+                                eprintln!(
+                                    "typewhisper: the managed settings stopped the live transcription"
+                                );
+                                stop(&flags, &commands);
+                            }
+                            return;
+                        }
+                        ForDictation::Loading => {}
+                        // The dictation's own transcription reports why.
+                        ForDictation::Failed(_) | ForDictation::None => return,
+                    }
+                    drop(app);
+                    let _ = changed.recv().await;
                 }
-                drop(app);
-                let _ = changed.recv().await;
-            }
-        });
+            });
+        }
         let Some(events) = self.events.take() else {
             return;
         };
         let weak = Rc::downgrade(app);
+        let flags = Arc::clone(&self.flags);
         glib::spawn_future_local(async move {
             while let Ok(mut event) = events.recv().await {
                 let Some(app) = weak.upgrade() else {
@@ -214,7 +297,11 @@ impl Live {
                     event = next;
                 }
                 match event {
-                    StreamEvent::Partial(text) => app.live_text(&shown_text(&text)),
+                    // A stream stopped by the managed settings or the
+                    // preview's switch took its text away; a call that was
+                    // under way does not bring it back.
+                    StreamEvent::Partial(_) if flags.stopped.load(Ordering::SeqCst) => {}
+                    StreamEvent::Partial(text) => app.live_text(&text),
                     StreamEvent::Interrupted(reason) => {
                         eprintln!("typewhisper: the live transcription broke off: {reason}");
                         app.live_text("");
@@ -225,6 +312,12 @@ impl Live {
                 }
             }
         });
+    }
+
+    /// Whether the live text only previews the dictation, which the
+    /// dictation's engine then transcribes as a whole.
+    pub(super) fn previews(&self) -> bool {
+        self.preview.is_some()
     }
 
     /// The stream's result for a recording of `samples` samples, which the
@@ -239,6 +332,11 @@ impl Live {
         options: &TranscriptionOptions,
         plugin: &Plugin,
     ) -> Result<Value, String> {
+        // The preview ends as it drops; one that runs still holds the
+        // plugin, which the dictation's transcription then waits for.
+        if self.preview.is_some() {
+            return Err(preview::PREVIEW_ONLY.into());
+        }
         if *options != self.options {
             return Err("the dictation's options changed".into());
         }
@@ -299,15 +397,24 @@ fn allowed(app: &App, asked: &TranscriptionOptions, options: &TranscriptionOptio
 
 /// Stops the stream of the dictation that runs when the managed settings
 /// changed so that its audio may no longer go out as it began, also after
-/// its recording stopped. They apply to a dictation that already runs: its
-/// own transcription refuses it at the end, as one without a stream.
+/// its recording stopped, and its preview when they no longer allow the
+/// preview's engine of its own. They apply to a dictation that already
+/// runs: its own transcription refuses it at the end, as one without a
+/// stream.
 pub(super) fn recheck(app: &App) {
     let refused = {
         let state = app.state.borrow();
         let Some(control) = state.live.as_ref() else {
             return;
         };
-        if control.is_stopped() || allowed(app, &control.asked, &control.options) {
+        if control.is_stopped() {
+            return;
+        }
+        let own_refused = control
+            .own
+            .as_ref()
+            .is_some_and(|own| preview::refusal(&app.restrictions(), own).is_some());
+        if !own_refused && allowed(app, &control.asked, &control.options) {
             return;
         }
         control.stop();
@@ -316,6 +423,16 @@ pub(super) fn recheck(app: &App) {
     if refused {
         eprintln!("typewhisper: the managed settings stopped the live transcription");
         app.live_text("");
+    }
+}
+
+/// Lets the preview of the dictation that runs go on while its text `shows`
+/// somewhere, and holds it while it shows nowhere, as after a switch to a
+/// place that does not show it. A stream goes on either way: its text is
+/// the dictation's result.
+pub(super) fn shows(app: &App, shows: bool) {
+    if let Some(control) = app.state.borrow().live.as_ref() {
+        control.flags.hidden.store(!shows, Ordering::SeqCst);
     }
 }
 
@@ -355,6 +472,48 @@ pub(super) fn ended(app: &App, run: u64) {
     }
 }
 
+/// The recording of the dictation stopped: a preview that runs ends, and
+/// none begins any more, so that the dictation's engine is free for the
+/// whole recording. A stream goes on until it has all samples.
+pub(super) fn recording_stopped(live: Option<&Live>) {
+    if let Some(live) = live {
+        live.flags.recorded.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Starts the preview's own engine for dictation `run` and hands it to the
+/// worker. A dictation that ended meanwhile stops it again.
+async fn start_own(
+    weak: std::rc::Weak<App>,
+    engine: tw_plugin_host::InstalledPlugin,
+    run: u64,
+    commands: mpsc::Sender<Command>,
+    flags: Arc<Flags>,
+) {
+    let Some(app) = weak.upgrade() else {
+        return;
+    };
+    let started = preview::start_own(&app, &engine).await;
+    let over = !app.state.borrow().runs.is_current(run)
+        || flags.stopped.load(Ordering::SeqCst)
+        || flags.recorded.load(Ordering::SeqCst);
+    match started {
+        Ok((plugin, _)) if over => preview::stop(plugin),
+        Ok((plugin, options)) => {
+            let _ = commands.send(Command::Options(options));
+            if let Err(mpsc::SendError(Command::Plugin(plugin))) =
+                commands.send(Command::Plugin(plugin))
+            {
+                preview::stop(plugin);
+            }
+        }
+        Err(error) => eprintln!(
+            "typewhisper: the preview engine {} did not start: {error}",
+            engine.manifest.id
+        ),
+    }
+}
+
 /// The recorder's `tap`, which also hands each chunk to `live`.
 pub(super) fn with_feed(
     live: Option<&Live>,
@@ -390,6 +549,8 @@ fn run(
         match command {
             Ok(Command::Audio(samples)) => stream.audio(&samples),
             Ok(Command::Plugin(plugin)) => stream.begin(plugin, options),
+            // Only for a preview's engine of its own.
+            Ok(Command::Options(_)) => {}
             Ok(Command::Finish {
                 samples,
                 plugin,
@@ -427,6 +588,9 @@ struct Stream {
     told: bool,
     /// See [`Flags`].
     flags: Arc<Flags>,
+    /// The text so far, kept steady, and whether the stream still
+    /// transcribes.
+    tracker: Tracker,
 }
 
 impl Stream {
@@ -488,6 +652,7 @@ impl Stream {
         let pending = &self.pending[..length];
         match self.with_plugin(|process, ticket| process.stream_audio(ticket, pending)) {
             Some(Ok(())) => {
+                self.tracker.sent(&Activity::of(pending));
                 self.sent += length;
                 self.pending.drain(..length);
             }
@@ -497,15 +662,17 @@ impl Stream {
     }
 
     fn events(&mut self, forward: &mut dyn FnMut(StreamEvent)) {
-        let mut interrupted = None;
+        let mut got = Vec::new();
         let read = self.with_plugin(|process, ticket| {
-            process.stream_events(ticket, &mut |event| {
-                if let StreamEvent::Interrupted(reason) = &event {
-                    interrupted = Some(reason.clone());
-                }
-                forward(event);
-            })
+            process.stream_events(ticket, &mut |event| got.push(event))
         });
+        let mut interrupted = None;
+        for event in got {
+            if let StreamEvent::Interrupted(reason) = &event {
+                interrupted = Some(reason.clone());
+            }
+            self.pass(event, forward);
+        }
         if interrupted.is_some() {
             self.told = true;
         }
@@ -513,6 +680,19 @@ impl Stream {
             self.fail(reason);
         } else if let Some(reason) = interrupted {
             self.fail(reason);
+        }
+    }
+
+    /// Passes an event on, with the text so far kept steady. Text that only
+    /// adds words while the user is silent is likely made up, and waits.
+    fn pass(&mut self, event: StreamEvent, forward: &mut dyn FnMut(StreamEvent)) {
+        match event {
+            StreamEvent::Partial(text) => {
+                if let Some(shown) = self.tracker.text(&text, true) {
+                    forward(StreamEvent::Partial(shown));
+                }
+            }
+            other => forward(other),
         }
     }
 
@@ -550,15 +730,33 @@ impl Stream {
             self.cancel();
             return Err(format!("the stream got {} of {samples} samples", self.sent));
         }
-        let Some(result) =
-            self.with_plugin(|process, ticket| process.finish_stream(ticket, samples, forward))
-        else {
+        let mut got = Vec::new();
+        let Some(result) = self.with_plugin(|process, ticket| {
+            process.finish_stream(ticket, samples, &mut |event| got.push(event))
+        }) else {
             // Stopped meanwhile: the plugin drops the stream.
             self.cancel();
             return Err(STOPPED.into());
         };
         self.open = None;
-        result
+        for event in got {
+            self.pass(event, forward);
+        }
+        let mut result = result?;
+        let text = result["text"].as_str().unwrap_or_default().to_owned();
+        // As on macOS: a stream that stayed connected but stopped returning
+        // text gives the whole recording to the engine.
+        if self.tracker.stalled(&text) {
+            return Err("the stream stopped returning text".into());
+        }
+        if let Some(shown) = self.tracker.instead_of(&text) {
+            eprintln!(
+                "typewhisper: the live text is the result, as the final text looked like a short unrelated tail"
+            );
+            result["text"] = shown.into();
+            result["language"] = Value::Null;
+        }
+        Ok(result)
     }
 
     /// Drops the stream in the plugin, unless a newer one replaced it.
@@ -579,15 +777,16 @@ impl Stream {
     }
 }
 
-/// The end of `text` that the indicator shows, from the start of a word, with
-/// an ellipsis where it leaves out the beginning.
-pub(super) fn shown_text(text: &str) -> String {
+/// The end of `text` that fits `room` letters, from the start of a word,
+/// with an ellipsis where it leaves out the beginning. A wide character, as
+/// in Chinese or Japanese, counts twice.
+pub(super) fn shown_text(text: &str, room: usize) -> String {
     let text = text.trim();
     let mut width = 0;
     let mut start = 0;
     for (index, character) in text.char_indices().rev() {
         width += if wide(character) { 2 } else { 1 };
-        if width > SHOWN_WIDTH {
+        if width > room {
             break;
         }
         start = index;
@@ -630,17 +829,19 @@ fn wide(character: char) -> bool {
 mod tests {
     use super::*;
 
+    const SHOWN_WIDTH: usize = 200;
+
     #[test]
     fn shows_short_text_whole() {
-        assert_eq!(shown_text("  Hello there "), "Hello there");
-        assert_eq!(shown_text(""), "");
+        assert_eq!(shown_text("  Hello there ", SHOWN_WIDTH), "Hello there");
+        assert_eq!(shown_text("", SHOWN_WIDTH), "");
     }
 
     #[test]
     fn shows_the_end_of_long_text_from_a_word() {
         let words: Vec<String> = (0..100).map(|n| format!("word{n}")).collect();
         let text = words.join(" ");
-        let shown = shown_text(&text);
+        let shown = shown_text(&text, SHOWN_WIDTH);
         assert!(shown.starts_with("…word"), "{shown}");
         assert!(shown.ends_with("word99"));
         assert!(shown.chars().count() <= SHOWN_WIDTH + 1);
@@ -652,7 +853,7 @@ mod tests {
     #[test]
     fn counts_wide_characters_twice() {
         let text = "文".repeat(300);
-        let shown = shown_text(&text);
+        let shown = shown_text(&text, SHOWN_WIDTH);
         assert_eq!(shown.chars().count(), SHOWN_WIDTH / 2 + 1);
         assert!(shown.starts_with('…'));
     }
@@ -680,7 +881,22 @@ mod tests {
 
     /// A plugin that answers the first four requests with an empty result,
     /// and keeps everything it gets in the file it returns.
-    fn fake_plugin(name: &str) -> (Plugin, std::path::PathBuf) {
+    pub(super) fn fake_plugin(name: &str) -> (Plugin, std::path::PathBuf) {
+        let empty = vec![serde_json::json!({}); 4];
+        let (plugin, input, go) = held_plugin(name, empty, Vec::new());
+        std::fs::write(go, "").unwrap();
+        (plugin, input)
+    }
+
+    /// A plugin that answers its requests in turn with the results `first`,
+    /// and with the results `later` once the last file it returns is there.
+    /// It keeps everything it gets in the first file it returns, once it
+    /// has given all answers.
+    pub(super) fn held_plugin(
+        name: &str,
+        first: Vec<Value>,
+        later: Vec<Value>,
+    ) -> (Plugin, std::path::PathBuf, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         use tw_plugin_host::{Host, Origin, discover};
         use tw_plugin_protocol::{Frame, write_frame};
@@ -696,17 +912,23 @@ mod tests {
             "architectures": ["x64", "arm64"]
         });
         std::fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-        let mut answers = Vec::new();
-        for id in 1..=4 {
-            let answer = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}});
-            write_frame(&mut answers, &Frame::Json(answer)).unwrap();
+        let first_count = first.len();
+        for (file, results, offset) in [("first", first, 1), ("later", later, first_count + 1)] {
+            let mut answers = Vec::new();
+            for (index, result) in results.into_iter().enumerate() {
+                let id = offset + index;
+                let answer = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": result});
+                write_frame(&mut answers, &Frame::Json(answer)).unwrap();
+            }
+            std::fs::write(dir.join(file), answers).unwrap();
         }
-        std::fs::write(dir.join("answers"), answers).unwrap();
-        let input = dir.join("input");
+        let (input, go) = (dir.join("input"), dir.join("go"));
         let script = format!(
-            "#!/bin/sh\ncat '{}'\nexec cat > '{}'\n",
-            dir.join("answers").display(),
-            input.display()
+            "#!/bin/sh\ncat '{first}'\nwhile [ ! -e '{go}' ]; do sleep 0.02; done\ncat '{later}'\nexec cat > '{input}'\n",
+            first = dir.join("first").display(),
+            later = dir.join("later").display(),
+            go = go.display(),
+            input = input.display()
         );
         let executable = dir.join("plugin");
         std::fs::write(&executable, script).unwrap();
@@ -717,7 +939,9 @@ mod tests {
         // Another test's fork may still hold the new script open for writing.
         for _ in 0..50 {
             match PluginProcess::start(&installed, &root.join("data"), "0.1.0") {
-                Ok((process, _)) => return (Arc::new(std::sync::Mutex::new(process)), input),
+                Ok((process, _)) => {
+                    return (Arc::new(std::sync::Mutex::new(process)), input, go);
+                }
                 Err(_) => std::thread::sleep(Duration::from_millis(20)),
             }
         }
@@ -725,7 +949,7 @@ mod tests {
     }
 
     /// The requests and the samples the plugin got.
-    fn received(input: &std::path::Path) -> (Vec<String>, Vec<f32>) {
+    pub(super) fn received(input: &std::path::Path) -> (Vec<String>, Vec<f32>) {
         use tw_plugin_protocol::{Frame, read_frame};
         let bytes = std::fs::read(input).unwrap();
         let mut reader = bytes.as_slice();
@@ -789,6 +1013,7 @@ mod tests {
             events: None,
             flags: Arc::default(),
             finished: false,
+            preview: None,
         };
         let control = live.control(7);
         let waiting = std::thread::spawn(move || {

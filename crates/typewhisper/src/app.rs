@@ -4600,7 +4600,7 @@ fn start_recording(app: &Rc<App>, workflow: Option<String>) -> Result<u64, Strin
     let source = microphone::source(app);
     let gain = microphone::gain(app);
     let cue = feedback::start_cue(app);
-    let mut live = live::Live::start(app);
+    let mut live = live::Live::start(app, &state);
     let (tap, phases, watched) = recording_tap(app, cue);
     let tap = live::with_feed(live.as_ref(), tap);
     // The microphone kept open between dictations, with the last half
@@ -4835,6 +4835,7 @@ fn stop_recording(app: Rc<App>, after_silence: bool) {
         live,
         ..
     } = recording;
+    live::recording_stopped(live.as_ref());
     let chosen_language = asked.options.language.clone();
     // As on macOS, the setting counts as it is when the recording stops.
     let aggressive = app
@@ -5270,6 +5271,8 @@ async fn transcribe_dictation(
     };
     // The stream's text, unless it failed or was stopped.
     let streamed = match live {
+        // The preview ends here; the engine transcribes the whole recording.
+        Some(live) if live.previews() => None,
         Some(live) => {
             let (plugin, options, length) = (Arc::clone(&plugin), options.clone(), samples.len());
             let finished =
@@ -5289,7 +5292,7 @@ async fn transcribe_dictation(
             }
             // The managed settings stop the stream when they change, and
             // they decide again for the whole recording.
-            options = match dictation_options(app, asked) {
+            options = match dictation_options(app, asked.clone()) {
                 Ok(options) => options,
                 Err(refusal) => return (Err(CallError::Failed(refusal.text())), Some(id), None),
             };
@@ -5300,6 +5303,46 @@ async fn transcribe_dictation(
         }
         None => None,
     };
+    // A plugin that died while the user spoke, as in a stream, starts again
+    // for the whole recording.
+    let exited = streamed.is_none() && has_exited(&plugin).await;
+    // The check may have waited for a preview whose plugin ended meanwhile,
+    // as when the watchdog stopped it. A cancel already ended the dictation,
+    // also in the indicator, so nothing starts for it; the setup replaces
+    // the plugin, see stop_recording.
+    if exited
+        && let Some((run, _)) = shown_for
+        && !app.state.borrow().runs.is_current(run)
+    {
+        return (Err(CallError::Lost), Some(id), None);
+    }
+    let (plugin, id) = if exited {
+        eprintln!("typewhisper: the speech model stopped during the recording; starting it again");
+        if shown_for.is_some() {
+            app.show_step(&tr("Loading model…"));
+        }
+        let effects = app.setup.borrow_mut().restart_for_dictation(id);
+        apply_setup(app, effects);
+        match plugin_for_dictation(app, shown_for, true).await {
+            Ok(found) => found,
+            Err(error) => return (Err(error), Some(id), None),
+        }
+    } else {
+        (plugin, id)
+    };
+    // The check waits for a preview that still runs, and a new process for
+    // its model: a cancel and the managed settings count also meanwhile.
+    if streamed.is_none() {
+        if let Some((run, _)) = shown_for
+            && !app.state.borrow().runs.is_current(run)
+        {
+            return (Err(CallError::Failed(tr("Cancelled"))), Some(id), None);
+        }
+        options = match dictation_options(app, asked) {
+            Ok(options) => options,
+            Err(refusal) => return (Err(CallError::Failed(refusal.text())), Some(id), None),
+        };
+    }
     let transcribed = gio::spawn_blocking(move || {
         let mut processing = processing;
         let heard = match streamed {
@@ -5525,6 +5568,15 @@ async fn plugin_for_dictation(
             }
         }
     }
+}
+
+/// Whether the plugin's process has ended. A preview may still hold the
+/// plugin for a moment, so this waits off the main thread.
+async fn has_exited(plugin: &Plugin) -> bool {
+    let plugin = Arc::clone(plugin);
+    gio::spawn_blocking(move || plugin.lock().is_ok_and(|process| process.has_exited()))
+        .await
+        .unwrap_or(false)
 }
 
 /// Why a model that was unloaded could not be loaded again for a dictation.

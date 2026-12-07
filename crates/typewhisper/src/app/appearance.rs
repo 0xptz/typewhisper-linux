@@ -1,5 +1,7 @@
 //! Appearance: the indicator as the user sets it, when it shows, how long a
-//! result stays, the preview while the page is open, and the notice card.
+//! result stays, the preview while the page is open, the notice card, and the
+//! text of a dictation while the user speaks: beside the indicator, or in a
+//! card of its own.
 //!
 //! The app's code sends the states of a dictation as before; this module
 //! decides what the indicator shows of them: nothing with Never (apart from
@@ -15,10 +17,13 @@ use tw_platform::settings;
 
 use super::{App, LEVEL_INTERVAL, Phase};
 use crate::APP_ID;
-use crate::indicator::{self, Content, Details, Layout, Style, TargetApp, Visibility};
+use crate::indicator::{
+    self, Content, Details, Layout, LiveLook, Placement, Style, TargetApp, Visibility,
+};
 use crate::kwin_capture;
+use crate::live_window::{self, LiveWindow};
 use crate::output_order;
-use crate::pages::appearance::Support;
+use crate::pages::appearance::{DictationLive, Support, Unavailable, Why};
 use crate::window;
 
 /// How long the notice card shows a notice, and a long one, as on Windows.
@@ -38,6 +43,10 @@ pub(super) struct Appearance {
     target: Option<TargetApp>,
     /// Whether the indicator shows the text while the user speaks.
     live_enabled: bool,
+    /// How and where that text shows.
+    live_look: LiveLook,
+    /// The window that shows it on X11, once it has shown.
+    live_window: Option<LiveWindow>,
     /// The running dictation's text so far, and what the indicator got
     /// last.
     live: String,
@@ -105,6 +114,8 @@ impl Appearance {
             state: ("idle".to_owned(), String::new()),
             target: None,
             live_enabled: true,
+            live_look: LiveLook::default(),
+            live_window: None,
             live: String::new(),
             live_sent: None,
             preview: None,
@@ -125,6 +136,7 @@ pub(super) fn start(app: &Rc<App>) {
         appearance.result = indicator::result_duration(&settings);
         appearance.live_enabled =
             settings.bool(settings::INDICATOR_TRANSCRIPT_PREVIEW_ENABLED, true);
+        appearance.live_look = LiveLook::load(&settings);
     }
     show_page(app);
     refresh_support(app);
@@ -135,7 +147,14 @@ pub(super) fn start(app: &Rc<App>) {
     app.ui.window.connect_shown(glib::clone!(
         #[weak]
         app,
-        move |_| refresh_preview(&app)
+        move |page| {
+            // The engines may have changed since the page showed last.
+            if page == window::APPEARANCE {
+                list_live_engines(&app);
+                show_live(&app);
+            }
+            refresh_preview(&app);
+        }
     ));
     app.ui.window.window.connect_is_active_notify(glib::clone!(
         #[weak]
@@ -204,11 +223,176 @@ fn watch_screens(app: &Rc<App>) {
 }
 
 fn show_page(app: &App) {
+    {
+        let appearance = app.appearance.borrow();
+        app.ui
+            .appearance
+            .show(&appearance.layout, appearance.visibility, appearance.result);
+    }
+    show_live(app);
+}
+
+/// Lists the models of the local engines that may preview the text, so
+/// that the page offers only those with a downloaded model. The setup knows
+/// the models of the dictation's engine.
+fn list_live_engines(app: &App) {
+    let restrictions = app.restrictions();
+    let engines: Vec<_> = {
+        let settings = app.settings.borrow();
+        let state = app.state.borrow();
+        let dictation = app.setup.borrow().engine().map(|e| e.manifest.id.clone());
+        // A plugin the managed settings do not allow does not start.
+        state
+            .plugins
+            .iter()
+            .filter(|p| super::live::previews(p) && settings.plugin_enabled(&p.manifest.id))
+            .filter(|p| super::live::preview_refusal(&restrictions, p).is_none())
+            .filter(|p| dictation.as_ref() != Some(&p.manifest.id))
+            .cloned()
+            .collect()
+    };
+    for engine in &engines {
+        super::files::list_models(app, engine);
+    }
+}
+
+/// A dictation begins: the window on X11 shows its text again, also after
+/// the user closed it for the last dictation or a sample.
+pub(super) fn dictation_begins(app: &App) {
+    if let Some(window) = app.appearance.borrow().live_window.as_ref() {
+        window.reopen();
+    }
+}
+
+/// The models of an engine were listed, which may now preview the text or
+/// no longer.
+pub(super) fn models_listed(app: &App) {
+    show_live(app);
+}
+
+/// Shows the rows of the text while the user speaks, with the local engines
+/// installed and on now that have a downloaded model.
+fn show_live(app: &App) {
+    let restrictions = app.restrictions();
+    let (engines, chosen, unavailable) = {
+        let settings = app.settings.borrow();
+        let state = app.state.borrow();
+        let chosen = settings
+            .string(settings::LIVE_PREVIEW_ENGINE_ID)
+            .unwrap_or_default();
+        let (engines, unavailable) = live_engines(
+            &state.plugins,
+            &chosen,
+            |id| settings.plugin_enabled(id),
+            |engine| super::live::preview_refusal(&restrictions, engine).is_none(),
+            |engine| super::live::has_model(app, engine),
+        );
+        (engines, chosen, unavailable)
+    };
+    let dictation = if app.current_model().is_some_and(|model| model.streams) {
+        DictationLive::Streams
+    } else if app.engine().is_none_or(|e| super::live::is_local(&e)) {
+        DictationLive::Local
+    } else {
+        DictationLive::Silent
+    };
     let appearance = app.appearance.borrow();
-    app.ui
-        .appearance
-        .show(&appearance.layout, appearance.visibility, appearance.result);
-    app.ui.appearance.show_live(appearance.live_enabled);
+    app.ui.appearance.show_live(
+        appearance.live_enabled,
+        &appearance.live_look,
+        &engines,
+        &chosen,
+        unavailable.as_ref(),
+        dictation,
+        live_window::is_x11(),
+    );
+}
+
+/// The engines of `plugins` that can preview the text, local ones the user
+/// has on, the managed settings have `allowed` and that `has_model` to
+/// preview with, by ID and name, and the engine `chosen` to preview it where
+/// it cannot: it stays in the list on its own, so that "Match dictation
+/// engine" is still a choice that saves. An engine whose models are not
+/// known yet is offered until they are.
+fn live_engines(
+    plugins: &[tw_plugin_host::InstalledPlugin],
+    chosen: &str,
+    enabled: impl Fn(&str) -> bool,
+    allowed: impl Fn(&tw_plugin_host::InstalledPlugin) -> bool,
+    has_model: impl Fn(&tw_plugin_host::InstalledPlugin) -> Option<bool>,
+) -> (Vec<(String, String)>, Option<Unavailable>) {
+    let runs =
+        |p: &tw_plugin_host::InstalledPlugin| super::live::previews(p) && enabled(&p.manifest.id);
+    let engines: Vec<(String, String)> = plugins
+        .iter()
+        .filter(|p| runs(p) && allowed(p) && has_model(p) != Some(false))
+        .map(|p| (p.manifest.id.clone(), p.manifest.name.clone()))
+        .collect();
+    let unavailable = (chosen != super::live::MATCH_DICTATION
+        && !engines.iter().any(|(id, _)| id == chosen))
+    .then(|| {
+        let installed = plugins.iter().find(|p| p.manifest.id == chosen);
+        Unavailable {
+            name: installed.map_or_else(|| chosen.to_owned(), |p| p.manifest.name.clone()),
+            why: match installed {
+                None => Why::NotInstalled,
+                Some(p) if !runs(p) => Why::Off,
+                Some(p) if !allowed(p) => Why::NotAllowed,
+                Some(_) => Why::NoModel,
+            },
+        }
+    });
+    (engines, unavailable)
+}
+
+/// Saves a new look of the text while the user speaks and shows it.
+fn change_live_look(app: &App, look: LiveLook) {
+    {
+        let mut appearance = app.appearance.borrow_mut();
+        if appearance.live_look == look {
+            return;
+        }
+        appearance.live_look = look;
+        // Another place or size shows the text anew.
+        appearance.live_sent = None;
+    }
+    save(app, look.values());
+    show_live(app);
+    send_layout(app);
+    send_live(app);
+}
+
+/// Whether the text of a dictation would show while the user speaks: the
+/// card of its own shows wherever something draws it, and the card beside
+/// the indicator where the indicator shows a dictation with its text. The
+/// app's `state` is borrowed while the dictation begins.
+pub(super) fn shows_live_text(app: &App, state: &super::State) -> bool {
+    let appearance = app.appearance.borrow();
+    if !appearance.live_enabled {
+        return false;
+    }
+    if appearance.live_look.placement == Placement::Floating && floats(state) {
+        // On X11 the user may close the window for the dictation.
+        return !appearance
+            .live_window
+            .as_ref()
+            .is_some_and(LiveWindow::is_closed);
+    }
+    appearance.layout.style != Style::Minimal
+        && appearance.visibility.shows("recording")
+        && (state.overlay.is_some() || state.bridge.as_ref().is_some_and(|b| b.takes_live_text()))
+}
+
+/// Whether something here draws the card of its own: the overlay, an
+/// extension that takes its look, or the window on X11. An extension from
+/// before that card shows the text beside its indicator instead.
+fn floats(state: &super::State) -> bool {
+    state.overlay.is_some()
+        || state
+            .bridge
+            .as_ref()
+            .is_some_and(|b| b.takes_live_text_layout())
+        || live_window::is_x11()
 }
 
 /// Saves a new layout, shows it on the page and in the indicator.
@@ -289,9 +473,45 @@ fn connect_page(app: &Rc<App>) {
             if !enabled {
                 super::live::preview_off(&app);
             }
+            show_live(&app);
             send_live(&app);
         }
     ));
+    page.live_engine.connect_selected_notify(glib::clone!(
+        #[weak]
+        app,
+        move |_| {
+            if app.ui.appearance.showing() {
+                return;
+            }
+            let chosen = app.ui.appearance.chosen_live_engine();
+            save(
+                &app,
+                vec![(settings::LIVE_PREVIEW_ENGINE_ID, chosen.into())],
+            );
+            show_live(&app);
+        }
+    ));
+    page.live_size.connect_value_notify(glib::clone!(
+        #[weak]
+        app,
+        move |_| {
+            if !app.ui.appearance.showing() {
+                change_live_look(&app, app.ui.appearance.chosen_live_look());
+            }
+        }
+    ));
+    for row in [&page.live_placement, &page.live_position] {
+        row.connect_selected_notify(glib::clone!(
+            #[weak]
+            app,
+            move |_| {
+                if !app.ui.appearance.showing() {
+                    change_live_look(&app, app.ui.appearance.chosen_live_look());
+                }
+            }
+        ));
+    }
     page.result.connect_selected_notify(glib::clone!(
         #[weak]
         app,
@@ -552,26 +772,43 @@ pub(super) fn live_text(app: &App, text: &str) {
     send_live(app);
 }
 
-/// The text beside the indicator: the dictation's text so far while it
-/// records or is transcribed, or the preview's sample. Minimal shows none, as
-/// on macOS.
-fn live_shown(enabled: bool, style: Style, preview: bool, shown_state: &str, live: &str) -> String {
-    if !enabled || style == Style::Minimal {
+/// The text that shows: the dictation's text so far while it records or is
+/// transcribed, or the preview's sample, cut to the room it has. Beside the
+/// indicator it shows while the indicator shows the dictation, `shown_state`,
+/// and Minimal shows none, as on macOS; the card of its own shows it while
+/// the dictation runs, whatever the indicator does, where something `floats`
+/// it.
+fn live_shown(appearance: &Appearance, shown_state: &str, floats: bool) -> String {
+    let mut look = appearance.live_look;
+    if !floats {
+        look.placement = Placement::Attached;
+    }
+    let floating = look.placement == Placement::Floating;
+    if !appearance.live_enabled || (!floating && appearance.layout.style == Style::Minimal) {
         return String::new();
     }
-    if preview {
+    if appearance.preview.is_some() {
         return tr("Hello, this is a live preview of the streaming text...");
     }
-    if matches!(shown_state, "recording" | "processing") {
-        live.to_owned()
+    let state = if floating {
+        appearance.state.0.as_str()
+    } else {
+        shown_state
+    };
+    if matches!(state, "recording" | "processing") {
+        super::live::shown_text(&appearance.live, look.room())
     } else {
         String::new()
     }
 }
 
 /// Hands the text beside the indicator to the extension and the overlay
-/// when it changed.
+/// when it changed. A preview of the dictation that runs waits while its
+/// text shows nowhere.
 fn send_live(app: &App) {
+    let shows = shows_live_text(app, &app.state.borrow());
+    super::live::shows(app, shows);
+    let floats = floats(&app.state.borrow());
     let text = {
         let appearance = app.appearance.borrow();
         let (state, _) = shown(
@@ -579,13 +816,7 @@ fn send_live(app: &App) {
             &appearance.state,
             appearance.visibility,
         );
-        live_shown(
-            appearance.live_enabled,
-            appearance.layout.style,
-            appearance.preview.is_some(),
-            &state,
-            &appearance.live,
-        )
+        live_shown(&appearance, &state, floats)
     };
     {
         let mut appearance = app.appearance.borrow_mut();
@@ -600,6 +831,34 @@ fn send_live(app: &App) {
     }
     if let Some(overlay) = state.overlay.as_ref() {
         overlay.set_live_text(&text);
+    }
+    let x11 = state.overlay.is_none()
+        && !state
+            .bridge
+            .as_ref()
+            .is_some_and(|b| b.takes_live_text_layout())
+        && live_window::is_x11();
+    drop(state);
+    // X11 has no indicator, so the text shows only in its own window.
+    let mut appearance = app.appearance.borrow_mut();
+    let floating = appearance.live_look.placement == Placement::Floating;
+    if x11 && (floating || appearance.live_window.is_some()) {
+        let look = appearance.live_look;
+        let text = if floating { text } else { String::new() };
+        let weak = appearance.app.clone();
+        appearance
+            .live_window
+            .get_or_insert_with(|| {
+                let window = LiveWindow::new();
+                // Closed, its text shows nowhere: a preview pauses at once.
+                window.connect_closed(move || {
+                    if let Some(app) = weak.upgrade() {
+                        send_live(&app);
+                    }
+                });
+                window
+            })
+            .set_text(&text, &look, &tr("LIVE TRANSCRIPT"));
     }
 }
 
@@ -663,10 +922,13 @@ fn send_layout(app: &App) {
     let layout = app.appearance.borrow().layout;
     let details = details(app);
     let state = app.state.borrow();
+    let live = app.appearance.borrow().live_look;
+    let title = tr("LIVE TRANSCRIPT");
     if let Some(bridge) = state.bridge.as_ref() {
-        bridge.set_indicator_layout(indicator::protocol_json(&layout, &details));
+        bridge.set_indicator_layout(indicator::protocol_json(&layout, &details, &live, &title));
     }
     if let Some(overlay) = state.overlay.as_ref() {
+        overlay.set_live_look(&live, &title);
         overlay.set_layout(&layout, &details);
     }
 }
@@ -760,7 +1022,15 @@ pub(super) fn refresh_preview(app: &Rc<App>) {
             }
         ),
     );
-    app.appearance.borrow_mut().preview = Some(source);
+    {
+        let mut appearance = app.appearance.borrow_mut();
+        appearance.preview = Some(source);
+        // The window on X11 shows the sample again, also after the user
+        // closed it.
+        if let Some(window) = appearance.live_window.as_ref() {
+            window.reopen();
+        }
+    }
     send_layout(app);
     show(app, true);
 }
@@ -829,32 +1099,189 @@ pub(super) fn notice(app: &App, text: &str, long: bool) {
 mod tests {
     use super::*;
 
+    fn engine(id: &str, name: &str, locality: &str) -> tw_plugin_host::InstalledPlugin {
+        let manifest = serde_json::json!({
+            "id": id, "name": name, "version": "0.1.0", "protocolVersion": 1,
+            "minHostVersion": "0.1.0", "executable": "bin/plugin",
+            "categories": ["transcription"], "locality": locality,
+            "architectures": ["x64", "arm64"]
+        });
+        tw_plugin_host::InstalledPlugin {
+            manifest: serde_json::from_value(manifest).unwrap(),
+            dir: id.into(),
+            origin: tw_plugin_host::Origin::Catalog,
+            incompatible: None,
+        }
+    }
+
+    #[test]
+    fn a_chosen_engine_that_cannot_preview_stays_apart_from_the_dictation_engine() {
+        let (parakeet, whisper) = ("com.typewhisper.parakeet", "com.typewhisper.whisper-cpp");
+        let plugins = [
+            engine(parakeet, "NVIDIA Parakeet", "local"),
+            engine(whisper, "Whisper", "local"),
+            engine("com.example.cloud", "Cloud", "cloud"),
+        ];
+        let on = |_: &str| true;
+        let allowed = |_: &tw_plugin_host::InstalledPlugin| true;
+        let ready = |_: &tw_plugin_host::InstalledPlugin| Some(true);
+        let listed = |engines: &[(String, String)]| -> Vec<String> {
+            engines.iter().map(|(id, _)| id.clone()).collect()
+        };
+        // Only local engines are offered, and only while they are on.
+        let (engines, unavailable) = live_engines(&plugins, "", on, allowed, ready);
+        assert_eq!(listed(&engines), [parakeet, whisper]);
+        assert_eq!(unavailable, None);
+        let (engines, unavailable) = live_engines(&plugins, whisper, on, allowed, ready);
+        assert_eq!(listed(&engines), [parakeet, whisper]);
+        assert_eq!(unavailable, None);
+        // Turned off, it is no longer offered, but stays as the choice.
+        let (engines, unavailable) =
+            live_engines(&plugins, whisper, |id| id != whisper, allowed, ready);
+        assert_eq!(listed(&engines), [parakeet]);
+        let off = |name: &str| Unavailable {
+            name: name.into(),
+            why: Why::Off,
+        };
+        assert_eq!(unavailable, Some(off("Whisper")));
+        // Removed, by its ID.
+        let (_, unavailable) = live_engines(&plugins, "com.example.gone", on, allowed, ready);
+        assert_eq!(
+            unavailable,
+            Some(Unavailable {
+                name: "com.example.gone".into(),
+                why: Why::NotInstalled
+            })
+        );
+        // A cloud engine, as a backup from macOS may choose.
+        let (_, unavailable) = live_engines(&plugins, "com.example.cloud", on, allowed, ready);
+        assert_eq!(unavailable, Some(off("Cloud")));
+    }
+
+    #[test]
+    fn an_engine_without_a_downloaded_model_is_not_offered() {
+        let (parakeet, whisper) = ("com.typewhisper.parakeet", "com.typewhisper.whisper-cpp");
+        let plugins = [
+            engine(parakeet, "NVIDIA Parakeet", "local"),
+            engine(whisper, "Whisper", "local"),
+        ];
+        let on = |_: &str| true;
+        let allowed = |_: &tw_plugin_host::InstalledPlugin| true;
+        // Whisper has no downloaded model; Parakeet's models are not listed
+        // yet, so it is offered until they are.
+        let has_model =
+            |p: &tw_plugin_host::InstalledPlugin| (p.manifest.id == whisper).then_some(false);
+        let (engines, unavailable) = live_engines(&plugins, "", on, allowed, has_model);
+        assert_eq!(engines.len(), 1);
+        assert_eq!(engines[0].0, parakeet);
+        assert_eq!(unavailable, None);
+        // Chosen before, it stays as the choice, and says why it does not
+        // preview.
+        let (_, unavailable) = live_engines(&plugins, whisper, on, allowed, has_model);
+        assert_eq!(
+            unavailable,
+            Some(Unavailable {
+                name: "Whisper".into(),
+                why: Why::NoModel
+            })
+        );
+    }
+
+    #[test]
+    fn an_engine_the_managed_settings_refuse_is_not_offered() {
+        let (parakeet, whisper) = ("com.typewhisper.parakeet", "com.typewhisper.whisper-cpp");
+        let plugins = [
+            engine(parakeet, "NVIDIA Parakeet", "local"),
+            engine(whisper, "Whisper", "local"),
+        ];
+        let on = |_: &str| true;
+        let ready = |_: &tw_plugin_host::InstalledPlugin| Some(true);
+        let allowed = |p: &tw_plugin_host::InstalledPlugin| p.manifest.id != whisper;
+        let (engines, unavailable) = live_engines(&plugins, "", on, allowed, ready);
+        assert_eq!(engines.len(), 1);
+        assert_eq!(engines[0].0, parakeet);
+        assert_eq!(unavailable, None);
+        let (_, unavailable) = live_engines(&plugins, whisper, on, allowed, ready);
+        assert_eq!(
+            unavailable,
+            Some(Unavailable {
+                name: "Whisper".into(),
+                why: Why::NotAllowed
+            })
+        );
+    }
+
     fn state(state: &str, text: &str) -> (String, String) {
         (state.to_owned(), text.to_owned())
+    }
+
+    /// The appearance with `style`, the app's `state` and the text so far.
+    fn with_live(style: Style, state: &str, live: &str) -> Appearance {
+        let mut appearance = Appearance::new();
+        appearance.layout.style = style;
+        appearance.state = (state.to_owned(), String::new());
+        appearance.live = live.to_owned();
+        appearance
     }
 
     #[test]
     fn shows_the_text_so_far_while_the_dictation_runs() {
         let live = "Hello there";
         for state in ["recording", "processing"] {
-            assert_eq!(live_shown(true, Style::Standard, false, state, live), live);
+            let appearance = with_live(Style::Standard, state, live);
+            assert_eq!(live_shown(&appearance, state, true), live);
         }
         for state in ["idle", "ready", "inserting", "error", "cancelled"] {
-            assert_eq!(live_shown(true, Style::Compact, false, state, live), "");
+            let appearance = with_live(Style::Compact, state, live);
+            assert_eq!(live_shown(&appearance, state, true), "");
         }
-        // Off, or the small capsule, shows none, not even in the preview.
-        assert_eq!(
-            live_shown(false, Style::Standard, false, "recording", live),
-            ""
-        );
-        assert_eq!(
-            live_shown(true, Style::Minimal, true, "recording", live),
-            ""
-        );
-        assert_eq!(
-            live_shown(true, Style::Standard, true, "recording", ""),
-            "Hello, this is a live preview of the streaming text..."
-        );
+        // Off, or the small capsule, shows none.
+        let mut off = with_live(Style::Standard, "recording", live);
+        off.live_enabled = false;
+        assert_eq!(live_shown(&off, "recording", true), "");
+        let minimal = with_live(Style::Minimal, "recording", live);
+        assert_eq!(live_shown(&minimal, "recording", true), "");
+        // Hidden with the indicator, as with Never.
+        let hidden = with_live(Style::Standard, "recording", live);
+        assert_eq!(live_shown(&hidden, "idle", true), "");
+    }
+
+    #[test]
+    fn the_floating_card_shows_the_text_whatever_the_indicator_does() {
+        let live = "Hello there";
+        for style in Style::ALL {
+            let mut appearance = with_live(style, "recording", live);
+            appearance.live_look.placement = Placement::Floating;
+            // Even while the indicator hides the dictation, as with Never.
+            assert_eq!(live_shown(&appearance, "idle", true), live);
+            appearance.state.0 = "inserting".to_owned();
+            assert_eq!(live_shown(&appearance, "inserting", true), "");
+        }
+    }
+
+    #[test]
+    fn without_a_card_of_its_own_the_text_shows_beside_the_indicator() {
+        let live = "Hello there";
+        let mut appearance = with_live(Style::Standard, "recording", live);
+        appearance.live_look.placement = Placement::Floating;
+        assert_eq!(live_shown(&appearance, "recording", false), live);
+        // As beside the indicator: hidden with it, and not in Minimal.
+        assert_eq!(live_shown(&appearance, "idle", false), "");
+        appearance.layout.style = Style::Minimal;
+        assert_eq!(live_shown(&appearance, "recording", false), "");
+    }
+
+    #[test]
+    fn long_text_is_cut_to_the_room_of_its_card() {
+        let words: Vec<String> = (0..200).map(|n| format!("word{n}")).collect();
+        let live = words.join(" ");
+        let mut appearance = with_live(Style::Standard, "recording", &live);
+        let attached = live_shown(&appearance, "recording", true);
+        appearance.live_look.placement = Placement::Floating;
+        let floating = live_shown(&appearance, "recording", true);
+        assert!(attached.starts_with('…') && floating.starts_with('…'));
+        assert!(floating.len() > attached.len());
+        assert!(floating.ends_with("word199"));
     }
 
     #[test]
